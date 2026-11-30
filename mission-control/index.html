@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>ORBIT — Planetary Delay-Line Computer | Mission Control</title>
+<style>
+  :root {
+    --bg: #081221;
+    --panel: rgba(13, 27, 48, 0.84);
+    --border: rgba(98, 195, 255, 0.22);
+    --cyan: #38bdf8;
+    --mint: #34d399;
+    --gold: #fbbf24;
+    --coral: #fb7185;
+    --text: #e2f1ff;
+    --muted: #8aa4c2;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: radial-gradient(circle at 35% 20%, #102544 0%, #07101d 65%, #040912 100%);
+    color: var(--text);
+    font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 14px 24px;
+    border-bottom: 1px solid var(--border);
+    background: rgba(6, 14, 27, 0.78);
+    backdrop-filter: blur(10px);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .pill {
+    font-size: 12px; font-weight: 700; letter-spacing: 0.08em;
+    padding: 4px 10px; border-radius: 999px;
+    display: inline-flex; align-items: center; gap: 6px;
+  }
+  .pill.alive { background: rgba(52, 211, 153, 0.16); color: var(--mint); border: 1px solid rgba(52, 211, 153, 0.45); }
+  .pill.dead  { background: rgba(251, 113, 133, 0.18); color: var(--coral); border: 1px solid rgba(251, 113, 133, 0.5); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 10px currentColor; }
+  .btn {
+    background: rgba(56, 189, 248, 0.14);
+    color: var(--cyan);
+    border: 1px solid rgba(56, 189, 248, 0.4);
+    border-radius: 8px;
+    padding: 6px 12px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover { background: rgba(56, 189, 248, 0.25); }
+  main {
+    display: grid;
+    grid-template-columns: 1.45fr 1fr;
+    gap: 18px;
+    padding: 18px 24px;
+    max-width: 1440px;
+    margin: 0 auto;
+  }
+  @media (max-width: 980px) { main { grid-template-columns: 1fr; } }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 16px;
+    padding: 16px;
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+  }
+  .card h2 {
+    font-size: 12px;
+    text-transform: uppercase;
+    letter-spacing: 0.11em;
+    color: var(--muted);
+    margin-bottom: 10px;
+    display: flex;
+    justify-content: space-between;
+  }
+  #globeCanvas { width: 100%; height: 470px; display: block; border-radius: 12px; }
+  #ecgCanvas { width: 100%; height: 76px; display: block; border-radius: 8px; background: rgba(4, 11, 22, 0.75); }
+  .grid-stats {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .stat {
+    background: rgba(6, 15, 29, 0.72);
+    border: 1px solid rgba(98, 195, 255, 0.16);
+    border-radius: 12px;
+    padding: 12px 14px;
+  }
+  .stat .label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
+  .stat .val { font-size: 24px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .stat .sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .cyan { color: var(--cyan); }
+  .mint { color: var(--mint); }
+  .gold { color: var(--gold); }
+  .coral { color: var(--coral); }
+  .air-box {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    background: rgba(251, 191, 36, 0.08);
+    border: 1px solid rgba(251, 191, 36, 0.3);
+    border-radius: 10px;
+    padding: 10px 12px;
+    font-size: 13px;
+    margin-bottom: 14px;
+  }
+  .log-list {
+    max-height: 225px;
+    overflow-y: auto;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .log-item {
+    padding: 6px 9px;
+    border-radius: 7px;
+    background: rgba(5, 13, 25, 0.75);
+    border-left: 3px solid var(--cyan);
+  }
+  .log-item.heal { border-left-color: var(--mint); }
+  .log-item.kill { border-left-color: var(--coral); }
+  .log-item.ota  { border-left-color: var(--gold); color: #fde68a; }
+  .log-item.star { border-left-color: var(--gold); background: rgba(251, 191, 36, 0.12); font-weight: 700; }
+  .legend { display: flex; gap: 16px; font-size: 12px; color: var(--muted); margin-top: 10px; flex-wrap: wrap; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .swatch { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <strong style="font-size:18px;letter-spacing:0.06em;">ORBIT</strong>
+    <span style="color:var(--muted);font-size:13px;">Zero-RAM Planetary Delay-Line Computer</span>
+    <span id="statusPill" class="pill dead"><span class="dot"></span><span id="statusText">WAITING FOR HEARTBEAT</span></span>
+  </div>
+  <div style="display:flex;gap:10px;align-items:center;">
+    <span id="uptimeBadge" style="font-family:monospace;font-size:13px;color:var(--mint);">UPTIME 00d 00:00:00</span>
+    <button id="soundBtn" class="btn">Enable @air Sonar Synth</button>
+  </div>
+</header>
+
+<main>
+  <section class="card">
+    <h2>
+      <span>Live Undersea RAM Orbit (NORAD View)</span>
+      <span id="routeSummary" style="color:var(--cyan);">HOME ↔ FRANKFURT ↔ TOKYO ↔ SYDNEY</span>
+    </h2>
+    <canvas id="globeCanvas"></canvas>
+    <div class="legend">
+      <span><i class="swatch" style="background:#38bdf8"></i> Eastbound Ring (Data + Parity)</span>
+      <span><i class="swatch" style="background:#fb7185"></i> Westbound Ring (RS Interleave)</span>
+      <span><i class="swatch" style="background:#fbbf24"></i> Golden Wave OTA (Zero SSH)</span>
+      <span><i class="swatch" style="background:#34d399"></i> Active Node</span>
+    </div>
+    <div style="margin-top:14px;">
+      <h2><span>25-Day Planetary Heartbeat ECG</span><span id="rttReadout" class="cyan">-- ms / lap</span></h2>
+      <canvas id="ecgCanvas"></canvas>
+    </div>
+  </section>
+
+  <section style="display:flex;flex-direction:column;gap:16px;">
+    <div class="card">
+      <h2><span>Proof-of-Purity Telemetry</span><span style="color:var(--mint);">0 B LOCAL RAM</span></h2>
+      <div class="grid-stats">
+        <div class="stat">
+          <div class="label">Earth Laps</div>
+          <div id="statLaps" class="val cyan">0</div>
+          <div class="sub">Continuous circulating state</div>
+        </div>
+        <div class="stat">
+          <div class="label">Photon Duty Cycle</div>
+          <div id="statDuty" class="val mint">99.96%</div>
+          <div id="statDwell" class="sub">Silicon dwell: -- µs</div>
+        </div>
+        <div class="stat">
+          <div class="label">Reed-Solomon Heals</div>
+          <div id="statHeals" class="val mint">0</div>
+          <div id="statDrops" class="sub">Drops seen: 0</div>
+        </div>
+        <div class="stat">
+          <div class="label">`kill -9` Survived</div>
+          <div id="statKills" class="val coral">0</div>
+          <div class="sub">Stateless CPU assassinations</div>
+        </div>
+      </div>
+
+      <div class="air-box">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px;">
+          <strong class="gold">@air L1 Cache (16B Room-Air Sonar)</strong>
+          <span id="airPhase" style="color:var(--muted);">phase=0</span>
+        </div>
+        <div id="airHex" style="letter-spacing:0.08em;color:#fef3c7;">00000000 00000000 00000000 00000000</div>
+        <div style="margin-top:6px;display:flex;justify-content:space-between;font-size:12px;">
+          <span>@air.answer: <strong id="airAccum" class="gold">0</strong></span>
+          <span>Orbiting Stars: <strong id="statStars" class="gold">0 ★</strong> (Day 1 = <span id="statDay1">0</span>)</span>
+        </div>
+      </div>
+
+      <h2><span>Live Orbital Event Feed</span><span>READ-ONLY TAP</span></h2>
+      <div id="logList" class="log-list"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const CITIES = [
+  { id: 0, name: "HOME (US)", lat: 41.8, lon: -87.6 },
+  { id: 1, name: "FRANKFURT", lat: 50.1, lon: 8.7 },
+  { id: 2, name: "TOKYO", lat: 35.7, lon: 139.7 },
+  { id: 3, name: "SYDNEY", lat: -33.9, lon: 151.2 },
+];
+
+const pulses = [];
+const ecgBuf = new Array(220).fill(0);
+let rotLon = -0.35;
+let latestState = { alive: false, nodeVersions: { 0: 1, 1: 1, 2: 1, 3: 1 }, bornMs: 0 };
+let audioCtx = null;
+let soundEnabled = false;
+const PENTATONIC = [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 587.33, 659.25];
+
+document.getElementById("soundBtn").addEventListener("click", () => {
+  soundEnabled = !soundEnabled;
+  if (soundEnabled && !audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  document.getElementById("soundBtn").textContent = soundEnabled ? "Mute @air Sonar Synth" : "Enable @air Sonar Synth";
+});
+
+function playChirp(hex) {
+  if (!soundEnabled || !audioCtx) return;
+  const byte = parseInt(hex.slice(0, 2), 16) || 0;
+  const freq = PENTATONIC[byte % PENTATONIC.length];
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = "sine";
+  osc.frequency.value = freq;
+  gain.gain.setValueAtTime(0.04, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + 0.09);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + 0.09);
+}
+
+// Connect SSE
+const es = new EventSource("/events");
+es.addEventListener("snapshot", (e) => {
+  latestState = JSON.parse(e.data);
+  renderHUD(latestState);
+});
+es.addEventListener("tel", (e) => {
+  const ev = JSON.parse(e.data);
+  if (ev.event === "heartbeat") {
+    ecgBuf.push(0.2, 1.0, -0.35, 0.15, 0);
+    while (ecgBuf.length > 220) ecgBuf.shift();
+  } else if (ev.event === "hop") {
+    pulses.push({
+      from: ev.region_id,
+      to: ev.next_region_id,
+      t: 0,
+      color: ev.kind === 4 ? "#fbbf24" : (ev.route_dir === 1 ? "#fb7185" : "#38bdf8"),
+      size: ev.kind === 4 ? 6 : 3.5,
+    });
+  } else if (ev.event === "ota_hop") {
+    pulses.push({ from: ev.region_id, to: (ev.region_id + 1) % 4, t: 0, color: "#fbbf24", size: 7 });
+  } else if (ev.event === "air_pulse") {
+    playChirp(ev.hex);
+  }
+});
+
+function fmtUptime(bornMs) {
+  if (!bornMs) return "UPTIME 00d 00:00:00";
+  const sec = Math.max(0, Math.floor((Date.now() - bornMs) / 1000));
+  const d = String(Math.floor(sec / 86400)).padStart(2, "0");
+  const h = String(Math.floor((sec % 86400) / 3600)).padStart(2, "0");
+  const m = String(Math.floor((sec % 3600) / 60)).padStart(2, "0");
+  const s = String(sec % 60).padStart(2, "0");
+  return `UPTIME ${d}d ${h}:${m}:${s}`;
+}
+
+function renderHUD(st) {
+  const pill = document.getElementById("statusPill");
+  const statusText = document.getElementById("statusText");
+  pill.className = "pill " + (st.alive ? "alive" : "dead");
+  statusText.textContent = !st.alive
+    ? "WAITING / FLATLINE"
+    : (st.orbitMode === "hibernating" ? "HIBERNATING (CLOUD ORBIT)" : "HEARTBEAT ALIVE");
+  const names = { 0: "HOME", 1: "FRANKFURT", 2: "TOKYO", 3: "SYDNEY" };
+  if (Array.isArray(st.activeHops) && st.activeHops.length) {
+    document.getElementById("routeSummary").textContent = st.activeHops.map((i) => names[i] || `N${i}`).join(" ↔ ");
+  }
+  document.getElementById("uptimeBadge").textContent = fmtUptime(st.bornMs);
+  document.getElementById("statLaps").textContent = (st.lap || 0).toLocaleString();
+  document.getElementById("statDuty").textContent = `${Number(st.photonDutyPct || 0).toFixed(2)}%`;
+  document.getElementById("statDwell").textContent = `Silicon dwell: ${st.dwellUs || 0} µs / lap`;
+  document.getElementById("statHeals").textContent = (st.eccHeals || 0).toLocaleString();
+  document.getElementById("statDrops").textContent = `Simulated drops: ${st.dropsSeen || 0}`;
+  document.getElementById("statKills").textContent = (st.killsSurvived || 0).toLocaleString();
+  document.getElementById("rttReadout").textContent = `${st.rttMs || 0} ms / Earth orbit`;
+  document.getElementById("airHex").textContent = (st.airHex || "").match(/.{1,8}/g)?.join(" ") || "";
+  document.getElementById("airPhase").textContent = `phase=${st.airPhase || 0}`;
+  document.getElementById("airAccum").textContent = (st.airAccum || 0).toLocaleString();
+  document.getElementById("statStars").textContent = `${st.stars || 0} ★`;
+  document.getElementById("statDay1").textContent = (st.starDay1 || 0).toLocaleString();
+
+  const logEl = document.getElementById("logList");
+  logEl.innerHTML = (st.recentLogs || []).slice(0, 14).map((l) => {
+    const t = new Date(l.ts).toLocaleTimeString();
+    return `<div class="log-item ${l.level}">[${t}] ${l.text}</div>`;
+  }).join("");
+}
+
+// 3D Globe Renderer
+const gCanvas = document.getElementById("globeCanvas");
+const gCtx = gCanvas.getContext("2d");
+const eCanvas = document.getElementById("ecgCanvas");
+const eCtx = eCanvas.getContext("2d");
+
+function resize() {
+  const dpr = window.devicePixelRatio || 1;
+  gCanvas.width = gCanvas.clientWidth * dpr;
+  gCanvas.height = gCanvas.clientHeight * dpr;
+  gCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  eCanvas.width = eCanvas.clientWidth * dpr;
+  eCanvas.height = eCanvas.clientHeight * dpr;
+  eCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener("resize", resize);
+resize();
+
+function latLonTo3D(lat, lon, r) {
+  const phi = (90 - lat) * (Math.PI / 180);
+  const theta = (lon + 180) * (Math.PI / 180) + rotLon;
+  const x = -r * Math.sin(phi) * Math.cos(theta);
+  const z = r * Math.sin(phi) * Math.sin(theta);
+  const y = r * Math.cos(phi);
+  // Slight axial tilt for 3D depth
+  const tilt = 0.28;
+  const y2 = y * Math.cos(tilt) - z * Math.sin(tilt);
+  const z2 = y * Math.sin(tilt) + z * Math.cos(tilt);
+  return { x, y: -y2, z: z2 };
+}
+
+function slerpLatLon(a, b, t) {
+  const p1 = latLonTo3D(a.lat, a.lon, 1);
+  const p2 = latLonTo3D(b.lat, b.lon, 1);
+  const lift = 1 + 0.14 * Math.sin(Math.PI * t);
+  const x = (p1.x * (1 - t) + p2.x * t) * lift;
+  const y = (p1.y * (1 - t) + p2.y * t) * lift;
+  const z = (p1.z * (1 - t) + p2.z * t) * lift;
+  return { x, y, z };
+}
+
+function drawFrame() {
+  const w = gCanvas.clientWidth, h = gCanvas.clientHeight;
+  const cx = w / 2, cy = h / 2, R = Math.min(w, h) * 0.41;
+  rotLon += 0.0038;
+
+  gCtx.clearRect(0, 0, w, h);
+
+  // Outer atmosphere glow
+  const grad = gCtx.createRadialGradient(cx, cy, R * 0.65, cx, cy, R * 1.25);
+  grad.addColorStop(0, "rgba(22, 65, 118, 0.55)");
+  grad.addColorStop(0.75, "rgba(11, 31, 61, 0.35)");
+  grad.addColorStop(1, "rgba(8, 18, 33, 0)");
+  gCtx.fillStyle = grad;
+  gCtx.beginPath();
+  gCtx.arc(cx, cy, R * 1.25, 0, Math.PI * 2);
+  gCtx.fill();
+
+  // Globe sphere
+  gCtx.fillStyle = "#0a1c36";
+  gCtx.strokeStyle = "rgba(56, 189, 248, 0.35)";
+  gCtx.lineWidth = 1.5;
+  gCtx.beginPath();
+  gCtx.arc(cx, cy, R, 0, Math.PI * 2);
+  gCtx.fill();
+  gCtx.stroke();
+
+  // Lat/Lon graticule
+  gCtx.strokeStyle = "rgba(98, 195, 255, 0.11)";
+  gCtx.lineWidth = 1;
+  for (let lat = -60; lat <= 60; lat += 30) {
+    gCtx.beginPath();
+    let started = false;
+    for (let lon = -180; lon <= 180; lon += 6) {
+      const p = latLonTo3D(lat, lon, R);
+      if (p.z > 0) {
+        if (!started) { gCtx.moveTo(cx + p.x, cy + p.y); started = true; }
+        else gCtx.lineTo(cx + p.x, cy + p.y);
+      } else started = false;
+    }
+    gCtx.stroke();
+  }
+  for (let lon = -180; lon < 180; lon += 30) {
+    gCtx.beginPath();
+    let started = false;
+    for (let lat = -85; lat <= 85; lat += 6) {
+      const p = latLonTo3D(lat, lon, R);
+      if (p.z > 0) {
+        if (!started) { gCtx.moveTo(cx + p.x, cy + p.y); started = true; }
+        else gCtx.lineTo(cx + p.x, cy + p.y);
+      } else started = false;
+    }
+    gCtx.stroke();
+  }
+
+  // Draw planetary cable arcs between consecutive cities
+  for (let i = 0; i < CITIES.length; i++) {
+    const a = CITIES[i], b = CITIES[(i + 1) % CITIES.length];
+    gCtx.beginPath();
+    for (let s = 0; s <= 36; s++) {
+      const p = slerpLatLon(a, b, s / 36);
+      const sx = cx + p.x * R, sy = cy + p.y * R;
+      if (s === 0) gCtx.moveTo(sx, sy);
+      else gCtx.lineTo(sx, sy);
+    }
+    gCtx.strokeStyle = "rgba(56, 189, 248, 0.42)";
+    gCtx.lineWidth = 2;
+    gCtx.stroke();
+  }
+
+  // Animate live photon pulses along cables!
+  for (let i = pulses.length - 1; i >= 0; i--) {
+    const p = pulses[i];
+    p.t += 0.045;
+    if (p.t >= 1) { pulses.splice(i, 1); continue; }
+    const a = CITIES[p.from] || CITIES[0];
+    const b = CITIES[p.to] || CITIES[1];
+    const pos = slerpLatLon(a, b, p.t);
+    const alpha = pos.z > -0.15 ? 1 : 0.25;
+    gCtx.fillStyle = p.color;
+    gCtx.globalAlpha = alpha;
+    gCtx.beginPath();
+    gCtx.arc(cx + pos.x * R, cy + pos.y * R, p.size, 0, Math.PI * 2);
+    gCtx.fill();
+    gCtx.globalAlpha = 1;
+  }
+
+  // Draw City Nodes (gold if OTA upgraded > v1!)
+  for (const city of CITIES) {
+    const p = latLonTo3D(city.lat, city.lon, R);
+    const front = p.z >= 0;
+    const ver = (latestState.nodeVersions && latestState.nodeVersions[city.id]) || 1;
+    const col = ver > 1 ? "#fbbf24" : "#34d399";
+    gCtx.globalAlpha = front ? 1 : 0.25;
+    gCtx.fillStyle = col;
+    gCtx.beginPath();
+    gCtx.arc(cx + p.x, cy + p.y, front ? 6 : 4, 0, Math.PI * 2);
+    gCtx.fill();
+    if (front) {
+      gCtx.fillStyle = "#e2f1ff";
+      gCtx.font = "bold 11px ui-monospace, monospace";
+      gCtx.fillText(`${city.name} v${ver}`, cx + p.x + 9, cy + p.y + 4);
+    }
+    gCtx.globalAlpha = 1;
+  }
+
+  // Draw ECG Heartbeat trace
+  const ew = eCanvas.clientWidth, eh = eCanvas.clientHeight;
+  eCtx.clearRect(0, 0, ew, eh);
+  ecgBuf.push(0);
+  if (ecgBuf.length > 220) ecgBuf.shift();
+  eCtx.strokeStyle = latestState.alive ? "#34d399" : "#fb7185";
+  eCtx.lineWidth = 2;
+  eCtx.beginPath();
+  for (let i = 0; i < ecgBuf.length; i++) {
+    const x = (i / (ecgBuf.length - 1)) * ew;
+    const y = eh * 0.62 - ecgBuf[i] * (eh * 0.45);
+    if (i === 0) eCtx.moveTo(x, y);
+    else eCtx.lineTo(x, y);
+  }
+  eCtx.stroke();
+
+  requestAnimationFrame(drawFrame);
+}
+drawFrame();
+</script>
+</body>
+</html>

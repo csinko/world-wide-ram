@@ -1,0 +1,17 @@
+[package]
+name = "orbit-vm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+orbit-proto = { path = "../orbit-proto" }
+orbit-lang = { path = "../orbit-lang" }
+
+[[bin]]
+name = "orbit-alu"
+path = "src/bin/orbit_alu.rs"
+
+[[bin]]
+name = "orbit-assassin"
+path = "src/bin/orbit_assassin.rs"

@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/orbit-proto",
+    "crates/orbit-lang",
+    "crates/orbit-vm",
+    "crates/orbit-reflector",
+    "crates/orbit-sim",
+    "crates/orbit-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "ORBIT — A Zero-RAM Planetary Delay-Line Computer & Language for Advent of Code"

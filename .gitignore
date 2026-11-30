@@ -1,0 +1,6 @@
+/target
+node_modules/
+*.orbc
+.env
+*.key
+.DS_Store

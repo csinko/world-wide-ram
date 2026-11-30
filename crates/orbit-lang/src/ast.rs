@@ -1,0 +1,97 @@
+use orbit_proto::MemoryTier;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScalarType {
+    U8,
+    U16,
+    U32,
+    I32,
+    U64,
+    I64,
+}
+
+impl ScalarType {
+    pub fn byte_size(self) -> usize {
+        match self {
+            Self::U8 => 1,
+            Self::U16 => 2,
+            Self::U32 | Self::I32 => 4,
+            Self::U64 | Self::I64 => 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum DeclKind {
+    Reg { ty: ScalarType, init: i64 },
+    Ring { elem_ty: ScalarType, len: usize },
+    ForbiddenLocal { name: String }, // caught by kill -9 checker!
+}
+
+#[derive(Debug, Clone)]
+pub struct Decl {
+    pub tier: Option<MemoryTier>,
+    pub name: String,
+    pub kind: DeclKind,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct PassDecl {
+    pub name: String,
+    pub when_expr: Expr,
+    pub body: Vec<Stmt>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct Program {
+    pub decls: Vec<Decl>,
+    pub passes: Vec<PassDecl>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    And,
+    Or,
+}
+
+#[derive(Debug, Clone)]
+pub enum Expr {
+    Int(i64),
+    Bool(bool),
+    Local(String),
+    AirField(String),
+    PktLen,
+    PktIdx,
+    PktIsLast,
+    PktGet(Box<Expr>),
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    Call(String, Vec<Expr>),
+    Bin(BinOp, Box<Expr>, Box<Expr>),
+}
+
+#[derive(Debug, Clone)]
+pub enum Stmt {
+    Let { name: String, expr: Expr, line: usize },
+    AssignLocal { name: String, expr: Expr, line: usize },
+    AssignAir { field: String, expr: Expr, line: usize },
+    AssignPkt { idx: Expr, val: Expr, line: usize },
+    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
+    While { cond: Expr, body: Vec<Stmt> },
+    CommitStar { day: Expr, val: Expr },
+    SortChunk,
+    SwapPkt { a: Expr, b: Expr },
+}
