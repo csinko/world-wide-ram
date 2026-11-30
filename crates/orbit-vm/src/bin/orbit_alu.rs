@@ -19,7 +19,8 @@ use std::fmt::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TRANSIENT_SLOTS: usize = 128;
+const RING0_SLOTS: usize = 8;
+const TRANSIENT_SLOTS: usize = 256;
 const STRIPE_TIMEOUT: Duration = Duration::from_millis(450);
 
 struct AluConfig {
@@ -190,7 +191,15 @@ impl AluRuntime {
     }
 
     fn find_or_allocate_slot(&mut self, pkt: &OrbitPacket) -> usize {
-        for (i, slot) in self.slots.iter().enumerate() {
+        // Partition slot table so Ring 1/2/3 traffic can never evict the sacred Ring 0 heartbeat.
+        let (range_start, range_end) = if pkt.ring_id == RING_HEARTBEAT {
+            (0, RING0_SLOTS)
+        } else {
+            (RING0_SLOTS, TRANSIENT_SLOTS)
+        };
+
+        for i in range_start..range_end {
+            let slot = &self.slots[i];
             if slot.active
                 && slot.ring_id == pkt.ring_id
                 && slot.lap == pkt.lap
@@ -200,14 +209,19 @@ impl AluRuntime {
             }
         }
 
-        let mut pick = 0;
+        let mut pick = range_start;
+        let mut pick_completed = false;
         let mut oldest = Instant::now();
-        for (i, slot) in self.slots.iter().enumerate() {
+        for i in range_start..range_end {
+            let slot = &self.slots[i];
             if !slot.active {
                 pick = i;
                 break;
             }
-            if slot.first_seen <= oldest {
+            if (slot.completed && !pick_completed)
+                || (slot.completed == pick_completed && slot.first_seen <= oldest)
+            {
+                pick_completed = slot.completed;
                 oldest = slot.first_seen;
                 pick = i;
             }
