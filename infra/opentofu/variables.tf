@@ -16,7 +16,7 @@ variable "release_base_url" {
 
 variable "repo_raw_base" {
   type        = string
-  description = "Raw GitHub URL to mission-control directory (e.g. https://raw.githubusercontent.com/<you>/orbit/main/mission-control)"
+  description = "Raw GitHub URL to mission-control directory (e.g. https://raw.githubusercontent.com/csinko/world-wide-ram/master/mission-control)"
 }
 
 variable "domain" {
