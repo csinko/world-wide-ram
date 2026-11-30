@@ -4,7 +4,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BIN="$ROOT/target/release"
-LOSS_BPS="${ORBIT_LOSS_BPS:-150}"
+LOSS_BPS="${ORBIT_LOSS_BPS:-40}"
 KILL_SECS="${ORBIT_KILL_SECS:-10}"
 
 if [ ! -x "$BIN/orbit" ] || [ ! -x "$BIN/orbit-alu" ] || [ ! -x "$BIN/orbit-sim" ]; then

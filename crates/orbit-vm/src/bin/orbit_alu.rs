@@ -19,7 +19,7 @@ use std::fmt::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TRANSIENT_SLOTS: usize = 32;
+const TRANSIENT_SLOTS: usize = 64;
 const STRIPE_TIMEOUT: Duration = Duration::from_millis(450);
 
 struct AluConfig {
@@ -473,10 +473,20 @@ fn process_guestbook_stripe(
         return;
     };
     let lap = tmpl.lap + 1;
-    if let Some((mut entry, _)) = rt.pending_guestbook_entry.take() {
-        entry.lap_signed = lap;
-        gb.push(entry);
-        let _ = gb.encode(stripe_buf);
+    // Apply pending guestbook write to both Chamber A and Chamber B (expire after 180ms so both see it once).
+    if let Some((mut entry, exp)) = rt.pending_guestbook_entry {
+        let already_present = (0..gb.count as usize).any(|i| {
+            let e = gb.entries[i];
+            e.ts_ms == entry.ts_ms && e.name == entry.name && e.msg == entry.msg
+        });
+        if !already_present {
+            entry.lap_signed = lap;
+            gb.push(entry);
+            let _ = gb.encode(stripe_buf);
+        }
+        if Instant::now() >= exp {
+            rt.pending_guestbook_entry = None;
+        }
     }
 
     let now = now_ms();

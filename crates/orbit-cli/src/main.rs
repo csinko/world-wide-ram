@@ -262,62 +262,73 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     let mut total_stripes = 0u32;
     let mut total_bytes = 0usize;
 
-    for (asset_id, path) in &assets {
-        let (bytes, is_gzip) = gzip_or_raw(path);
-        total_bytes += bytes.len();
-        let chunks: Vec<&[u8]> = bytes.chunks(WEB_CHUNK_MAX_DATA).collect();
-        let total_chunks = chunks.len() as u8;
-        for (idx, slice) in chunks.iter().enumerate() {
-            let mut chunk = WebAssetChunk {
-                asset_id: *asset_id,
-                chunk_idx: idx as u8,
-                total_chunks,
-                is_gzip,
-                data_len: slice.len() as u16,
-                total_len: bytes.len() as u32,
-                visitor_hits: 0,
-                data: [0u8; WEB_CHUNK_MAX_DATA],
-            };
-            chunk.data[..slice.len()].copy_from_slice(slice);
+    // Launch Dual-Chamber (Chamber A at t=0, Chamber B at t=150ms) so Ring 2 & Ring 3
+    // survive SIGKILL assassinations hitting one chamber's arrival millisecond.
+    for chamber in 0..2u32 {
+        let chamber_bit = chamber << 15;
+        for (asset_id, path) in &assets {
+            let (bytes, is_gzip) = gzip_or_raw(path);
+            if chamber == 0 {
+                total_bytes += bytes.len();
+            }
+            let chunks: Vec<&[u8]> = bytes.chunks(WEB_CHUNK_MAX_DATA).collect();
+            let total_chunks = chunks.len() as u8;
+            for (idx, slice) in chunks.iter().enumerate() {
+                let mut chunk = WebAssetChunk {
+                    asset_id: *asset_id,
+                    chunk_idx: idx as u8,
+                    total_chunks,
+                    is_gzip,
+                    data_len: slice.len() as u16,
+                    total_len: bytes.len() as u32,
+                    visitor_hits: 0,
+                    data: [0u8; WEB_CHUNK_MAX_DATA],
+                };
+                chunk.data[..slice.len()].copy_from_slice(slice);
 
-            let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
-            chunk.encode(&mut stripe).expect("encode web chunk");
-            let stripe_id = ((*asset_id as u32) << 8) | (idx as u32);
-            launch_rs_stripe(
-                &sock,
-                &route,
-                RING_WEB_CONTENT,
-                MemoryTier::Ocean,
-                stripe_id,
-                &stripe,
-                now_ms(),
-            );
-            total_stripes += 1;
-            std::thread::sleep(Duration::from_millis(8));
+                let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
+                chunk.encode(&mut stripe).expect("encode web chunk");
+                let stripe_id = chamber_bit | ((*asset_id as u32) << 8) | (idx as u32);
+                launch_rs_stripe(
+                    &sock,
+                    &route,
+                    RING_WEB_CONTENT,
+                    MemoryTier::Ocean,
+                    stripe_id,
+                    &stripe,
+                    now_ms(),
+                );
+                if chamber == 0 {
+                    total_stripes += 1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let mut gb = GuestbookStripe::default();
+        if let Some(seed) =
+            GuestbookEntry::sanitized(now_ms(), 0, b"orbit", b"first byte around the earth")
+        {
+            gb.push(seed);
+        }
+        let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
+        gb.encode(&mut gb_stripe).expect("encode guestbook");
+        launch_rs_stripe(
+            &sock,
+            &route,
+            RING_GUESTBOOK,
+            MemoryTier::Ocean,
+            chamber_bit,
+            &gb_stripe,
+            now_ms(),
+        );
+        if chamber == 0 {
+            std::thread::sleep(Duration::from_millis(150));
         }
     }
 
-    // Launch Ring 3 (1994 Ocean Guestbook) seeded with one inaugural entry.
-    let mut gb = GuestbookStripe::default();
-    if let Some(seed) =
-        GuestbookEntry::sanitized(now_ms(), 0, b"orbit", b"first byte around the earth")
-    {
-        gb.push(seed);
-    }
-    let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
-    gb.encode(&mut gb_stripe).expect("encode guestbook");
-    launch_rs_stripe(
-        &sock,
-        &route,
-        RING_GUESTBOOK,
-        MemoryTier::Ocean,
-        0,
-        &gb_stripe,
-        now_ms(),
-    );
-
     println!(
-        "published web assets onto Ring 2 ({total_bytes} B across {total_stripes} RS stripes) and guestbook onto Ring 3 (1 RS stripe)"
+        "published dual-chamber web assets onto Ring 2 ({total_bytes} B across {total_stripes}x2 RS stripes) and guestbook onto Ring 3"
     );
 }
 
