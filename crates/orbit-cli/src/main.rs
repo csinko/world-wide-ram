@@ -250,7 +250,13 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     let route = parse_route_with_home(args, home, dotenv);
     let html_path = arg_val(args, "--html").unwrap_or_else(|| "mission-control/index.html".into());
     let rfc_path = arg_val(args, "--rfc").unwrap_or_else(|| "docs/RFC-0001.txt".into());
-    let man_path = arg_val(args, "--man").unwrap_or_else(|| "man/orbit.1".into());
+    let man_path = arg_val(args, "--man").unwrap_or_else(|| {
+        if std::path::Path::new("man/orbit.1.txt").exists() {
+            "man/orbit.1.txt".into()
+        } else {
+            "man/orbit.1".into()
+        }
+    });
     let web_only = args.iter().any(|a| a == "--web-only");
 
     let assets = [

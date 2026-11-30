@@ -1,0 +1,128 @@
+ORBIT(1)                    World Wide RAM Manual                   ORBIT(1)
+
+NAME
+       orbit - compiler and operator utility for the World Wide RAM
+       planetary delay-line computer
+
+SYNOPSIS
+       orbit command [arguments]
+
+DESCRIPTION
+       orbit compiles .orb programs for the stateless ORBIT virtual machine,
+       ignites and controls the Ring 0 transoceanic heartbeat, injects daily
+       puzzle workspaces into circulating Reed-Solomon UDP stripes, and
+       performs authenticated in-band route changes and rolling updates
+       without SSH.
+
+       All network commands read default parameters from .orbit.env in the
+       current working directory and from ORBIT_* environment variables
+       before falling back to local Digital Twin defaults.
+
+COMMANDS
+       check file.orb
+              Lex, parse, and verify physical memory bounds and
+              statelessness rules without emitting bytecode. Prints the per-
+              tier allocation report.
+
+       compile file.orb [-o out.orbc]
+              Compile a checked .orb source file into a compact single-
+              packet bytecode image.
+
+       run file.orb --input file.txt [--format ints|ascii]
+              Execute a compiled .orb program locally through the exact
+              multi-chunk stateless VM engine for rapid offline testing
+              prior to ocean injection.
+
+       ignite [--home ip:port] [--hops spec]
+              Launch the dual-chamber 4+2 Reed-Solomon Ring 0 heartbeat
+              across the configured itinerary.
+
+       publish-web [--html path] [--rfc path] [--man path] [--web-only]
+              Gzip the observatory HTML, RFC-0001, and rendered manual page
+              and launch them onto Ring 2 along with the 16-entry circular
+              guestbook on Ring 3 (or omit Ring 3 with --web-only to
+              preserve live signatures). After publishing, Mission Control
+              serves all HTTP documents strictly from passing ocean waves
+              with zero local disk reads.
+
+       inject file.orb --input file.txt [--format ints|ascii] [--ring id]
+              Compile file.orb and splice its bytecode and input chunks into
+              an active workspace ring (default Ring 1) without disturbing
+              Ring 0.
+
+       hibernate [--via ip:port] [--secret key]
+              Send a signed outbound route splice removing region 0 (Home)
+              from Ring 0 so all six fresh Reed-Solomon shards enter pure
+              cloud orbit.
+
+       wake [--via ip:port] [--home ip:port] [--secret key]
+              Send a signed inbound route splice to a cloud reflector to
+              rejoin Home into the circulating Ring 0 heartbeat mid-flight.
+
+       reroute --hops spec [--via ip:port] [--ring id]
+              Rewrite the active continent itinerary mid-flight without
+              interrupting circulation. Each hop may be written as
+              region_id@ip:port or ip:port.
+
+       abort [--ring id] [--via ip:port]
+              Drain a workspace ring (Ring >= 1). Refuses to abort Ring 0.
+
+       deploy-wave version [--secret key]
+              Launch an HMAC-SHA256 authenticated Golden Wave OTA packet
+              around all reflectors. Reflectors flip slots live and arm a
+              2-second rollback watchdog.
+
+       status [--host ip:port]
+              Query the read-only Mission Control HTTP endpoint and print a
+              summary of heartbeat state, round-trip time, photon duty
+              cycle, Reed-Solomon heals, survived SIGKILLs, and committed
+              stars.
+
+MEMORY TIERS
+       @reg   16-byte in-packet L1 register header carried across orbital
+              stripes.
+
+       @regional
+              48 KB regional delay-line tier (~25 ms RTT).
+
+       @ocean 2,048 KB transoceanic delay-line tier (~350 ms RTT).
+
+ENVIRONMENT
+       ORBIT_HOME
+              Local ALU UDP address (default: 127.0.0.1:9000).
+
+       ORBIT_HOPS
+              Comma-separated reflector itinerary (e.g.
+              1@ip:9101,2@ip:9102,3@ip:9103).
+
+       ORBIT_VIA
+              Default cloud reflector address for wake and abort commands.
+
+       ORBIT_SECRET
+              Shared HMAC-SHA256 secret authenticating Control and OtaWave
+              packets.
+
+       ORBIT_CONTROL_HOST
+              Mission Control HTTP host for orbit status (default:
+              127.0.0.1:8080).
+
+EXIT STATUS
+       Exits 0 on success and non-zero on compilation, physics check, or I/O
+       error.
+
+DIAGNOSTICS
+       E009   Unannotated top-level variable rejected; local RAM does not
+              survive SIGKILL.
+
+       E042   @reg allocation exceeds the 16-byte L1 header limit.
+
+       E043   Ring allocation attempted in @reg; use @regional or @ocean.
+
+BUGS
+       If all circulating copies of Ring 0 are lost simultaneously, state
+       cannot be recovered. This is by design.
+
+SEE ALSO
+       docs/RFC-0001.txt
+
+ORBIT 0.1                       December 2026                       ORBIT(1)

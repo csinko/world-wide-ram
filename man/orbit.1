@@ -40,11 +40,13 @@ rapid offline testing prior to ocean injection.
 Launch the dual-chamber 4+2 Reed-Solomon Ring 0 heartbeat across the
 configured itinerary.
 .TP
-.B publish-web \fR[\fB\-\-html\fR \fIpath\fR] [\fB\-\-rfc\fR \fIpath\fR] [\fB\-\-man\fR \fIpath\fR]
-Gzip the observatory HTML, RFC-0001, and manual page and launch them
-onto Ring 2 along with the 16-entry circular guestbook on Ring 3. After
-publishing, Mission Control serves all HTTP documents strictly from
-passing ocean waves with zero local disk reads.
+.B publish-web \fR[\fB\-\-html\fR \fIpath\fR] [\fB\-\-rfc\fR \fIpath\fR] [\fB\-\-man\fR \fIpath\fR] [\fB\-\-web\-only\fR]
+Gzip the observatory HTML, RFC-0001, and rendered manual page and launch them
+onto Ring 2 along with the 16-entry circular guestbook on Ring 3 (or omit
+Ring 3 with
+.B \-\-web\-only
+to preserve live signatures). After publishing, Mission Control serves
+all HTTP documents strictly from passing ocean waves with zero local disk reads.
 .TP
 .B inject \fIfile.orb\fR \fB\-\-input\fR \fIfile.txt\fR \fR[\fB\-\-format\fR \fIints|ascii\fR] [\fB\-\-ring\fR \fIid\fR]
 Compile
