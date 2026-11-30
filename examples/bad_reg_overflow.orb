@@ -1,11 +1,11 @@
 // Demonstrates ORBIT's compile-time Physics & `kill -9` Checker!
-// Run: `orbit check examples/bad_air_overflow.orb`
+// Run: `orbit check examples/bad_reg_overflow.orb`
 
 var illegal_local = 999;
 
-@air reg a: i64 = 0
-@air reg b: i64 = 0
-@air reg c: u16 = 0
+@reg reg a: i64 = 0
+@reg reg b: i64 = 0
+@reg reg c: u16 = 0
 
 pass NOOP when true {
 }

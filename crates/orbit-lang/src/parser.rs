@@ -79,7 +79,7 @@ impl<'a> Parser<'a> {
 
         while self.peek().kind != TokenKind::Eof {
             match self.peek().kind {
-                TokenKind::AtAir | TokenKind::AtRegional | TokenKind::AtOcean => {
+                TokenKind::AtReg | TokenKind::AtRegional | TokenKind::AtOcean => {
                     decls.push(self.parse_tiered_decl()?);
                 }
                 TokenKind::KwVar | TokenKind::KwLet => {
@@ -89,7 +89,7 @@ impl<'a> Parser<'a> {
                     // Consume rest of line/statement gracefully so checker reports E009 cleanly
                     while !matches!(
                         self.peek().kind,
-                        TokenKind::Semi | TokenKind::Eof | TokenKind::AtAir | TokenKind::AtRegional | TokenKind::AtOcean | TokenKind::KwPass
+                        TokenKind::Semi | TokenKind::Eof | TokenKind::AtReg | TokenKind::AtRegional | TokenKind::AtOcean | TokenKind::KwPass
                     ) {
                         self.bump();
                     }
@@ -122,7 +122,7 @@ impl<'a> Parser<'a> {
     fn parse_tiered_decl(&mut self) -> Result<Decl, CheckError> {
         let line = self.line();
         let tier = match self.bump().kind {
-            TokenKind::AtAir => MemoryTier::Air,
+            TokenKind::AtReg => MemoryTier::Reg,
             TokenKind::AtRegional => MemoryTier::Regional,
             TokenKind::AtOcean => MemoryTier::Ocean,
             _ => unreachable!(),
@@ -241,7 +241,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::Semi)?;
                 Ok(Stmt::Let { name, expr, line })
             }
-            TokenKind::AtAir => {
+            TokenKind::AtReg => {
                 self.bump();
                 self.expect(&TokenKind::Dot)?;
                 let field = self.expect_ident()?;
@@ -433,7 +433,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::RParen)?;
                 Ok(e)
             }
-            TokenKind::AtAir => {
+            TokenKind::AtReg => {
                 self.bump();
                 self.expect(&TokenKind::Dot)?;
                 let field = self.expect_ident()?;

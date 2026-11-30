@@ -71,19 +71,19 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
                     "E009",
                     decl.line,
                     format!(
-                        "local RAM is forbidden! Variable '{name}' would die on `kill -9`. Annotate with @air, @regional, or @ocean."
+                        "local RAM is forbidden! Variable '{name}' would die on `kill -9`. Annotate with @reg, @regional, or @ocean."
                     ),
                 ));
             }
             DeclKind::Reg { ty, init } => {
                 let tier = decl.tier.unwrap();
                 let sz = ty.byte_size();
-                if tier != MemoryTier::Air {
+                if tier != MemoryTier::Reg {
                     errors.push(CheckError::new(
                         "E040",
                         decl.line,
                         format!(
-                            "scalar 'reg {}' should live in @air (found {}); use 'ring' for {} arrays",
+                            "scalar 'reg {}' should live in @reg (found {}); use 'ring' for {} arrays",
                             decl.name,
                             tier.name(),
                             tier.name()
@@ -95,19 +95,19 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
                     errors.push(CheckError::new(
                         "E041",
                         decl.line,
-                        format!("duplicate @air register '{}'", decl.name),
+                        format!("duplicate @reg register '{}'", decl.name),
                     ));
                     continue;
                 }
                 let next_total = air_bytes + sz;
-                if next_total > MemoryTier::Air.max_bytes() {
+                if next_total > MemoryTier::Reg.max_bytes() {
                     errors.push(CheckError::new(
                         "E042",
                         decl.line,
                         format!(
-                            "@air overflow — {} bytes requested, but room acoustics only hold {} bytes at ~35ms RTT. Move '{}' to @regional or @ocean.",
+                            "@reg overflow — {} bytes requested, but in-packet L1 register header holds max {} bytes. Move '{}' to @regional or @ocean.",
                             next_total,
-                            MemoryTier::Air.max_bytes(),
+                            MemoryTier::Reg.max_bytes(),
                             decl.name
                         ),
                     ));
@@ -131,15 +131,15 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
                 let total = elem_bytes * len;
                 let packets = total.div_ceil(1008); // ~1008 usable bytes per packet
                 match tier {
-                    MemoryTier::Air => {
+                    MemoryTier::Reg => {
                         errors.push(CheckError::new(
                             "E043",
                             decl.line,
                             format!(
-                                "cannot allocate ring '{}' ({} bytes) in @air — sound waves in your room only hold {} bytes! Use @regional or @ocean.",
+                                "cannot allocate ring '{}' ({} bytes) in @reg — in-packet L1 header only holds {} bytes! Use @regional or @ocean.",
                                 decl.name,
                                 total,
-                                MemoryTier::Air.max_bytes()
+                                MemoryTier::Reg.max_bytes()
                             ),
                         ));
                     }
@@ -225,7 +225,7 @@ fn check_stmts(
                         "E050",
                         *line,
                         format!(
-                            "undefined pass-local variable '{name}' (if it should persist across packets, declare it as '@air reg {name}: ...')"
+                            "undefined pass-local variable '{name}' (if it should persist across packets, declare it as '@reg reg {name}: ...')"
                         ),
                     ));
                 }
@@ -236,7 +236,7 @@ fn check_stmts(
                     errors.push(CheckError::new(
                         "E051",
                         *line,
-                        format!("unknown @air register '@air.{field}'"),
+                        format!("unknown @reg register '@reg.{field}'"),
                     ));
                 }
             }
@@ -284,7 +284,7 @@ fn check_expr(
                 errors.push(CheckError::new(
                     "E052",
                     line,
-                    format!("undefined local '{name}' — remember: state cannot persist outside @air/@regional/@ocean"),
+                    format!("undefined local '{name}' — remember: state cannot persist outside @reg/@regional/@ocean"),
                 ));
             }
         }
@@ -293,7 +293,7 @@ fn check_expr(
                 errors.push(CheckError::new(
                     "E051",
                     line,
-                    format!("unknown @air register '@air.{field}'"),
+                    format!("unknown @reg register '@reg.{field}'"),
                 ));
             }
         }

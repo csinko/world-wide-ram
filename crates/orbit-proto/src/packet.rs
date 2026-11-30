@@ -7,8 +7,8 @@ pub const HEADER_SIZE: usize = 112;
 pub const RING_HEARTBEAT: u16 = 0;
 pub const RING_WORKSPACE_BASE: u16 = 1;
 
-/// Physical acoustic L1 register budget: 16 bytes floating in room air at ~35ms RTT.
-pub const AIR_CAPACITY_BYTES: usize = 16;
+/// L1 in-packet register header budget: 16 bytes riding directly inside circulating packets.
+pub const REG_CAPACITY_BYTES: usize = 16;
 /// Regional L2 BDP budget (~25ms @ 20 Mbps after RS parity).
 pub const REGIONAL_CAPACITY_BYTES: usize = 48 * 1024;
 /// Transoceanic L3 BDP budget (~400ms @ 50 Mbps after RS parity).
@@ -17,7 +17,7 @@ pub const OCEAN_CAPACITY_BYTES: usize = 2 * 1024 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MemoryTier {
-    Air = 0,
+    Reg = 0,
     Regional = 1,
     Ocean = 2,
 }
@@ -25,7 +25,7 @@ pub enum MemoryTier {
 impl MemoryTier {
     pub fn from_u8(v: u8) -> Option<Self> {
         match v {
-            0 => Some(Self::Air),
+            0 => Some(Self::Reg),
             1 => Some(Self::Regional),
             2 => Some(Self::Ocean),
             _ => None,
@@ -34,7 +34,7 @@ impl MemoryTier {
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Air => "@air",
+            Self::Reg => "@reg",
             Self::Regional => "@regional",
             Self::Ocean => "@ocean",
         }
@@ -42,7 +42,7 @@ impl MemoryTier {
 
     pub fn max_bytes(self) -> usize {
         match self {
-            Self::Air => AIR_CAPACITY_BYTES,
+            Self::Reg => REG_CAPACITY_BYTES,
             Self::Regional => REGIONAL_CAPACITY_BYTES,
             Self::Ocean => OCEAN_CAPACITY_BYTES,
         }
@@ -109,9 +109,9 @@ impl RouteHop {
     }
 }
 
-/// 16-byte L1 Acoustic Register File ("@air"): literally fits inside ~35ms of room sound waves.
+/// 16-byte L1 Register File ("@reg"): rides directly inside circulating orbital packet headers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct AirRegisters {
+pub struct RegFile {
     pub phase: u8,
     pub round: u8,
     pub flags: u16,
@@ -119,7 +119,7 @@ pub struct AirRegisters {
     pub accum: i64,
 }
 
-impl AirRegisters {
+impl RegFile {
     pub fn to_bytes(&self) -> [u8; 16] {
         let mut b = [0u8; 16];
         b[0] = self.phase;

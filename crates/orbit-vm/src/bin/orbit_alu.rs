@@ -1,8 +1,8 @@
 //! ORBIT Stateless ALU (`orbit-alu`)
 //!
-//! ZERO persistent local RAM. Every byte of the 25-day Heartbeat and active AoC
-//! workspace lives strictly inside circulating Reed-Solomon planetary packets
-//! and the 16-byte Room-Air Acoustic L1 loop.
+//! ZERO persistent local RAM. Every byte of the 25-day Heartbeat, active AoC
+//! workspace, and 16-byte `@reg` register file lives strictly inside circulating
+//! Reed-Solomon planetary packets.
 //!
 //! Can be assassinated with `kill -9` at ANY microsecond without losing state!
 
@@ -27,8 +27,6 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Tiny transient reassembly slot (held for < 10ms ONLY while shards of a single stripe arrive,
-/// immediately zeroed the instant k shards arrive!).
 struct TransientStripe {
     active: bool,
     ring_id: u16,
@@ -73,20 +71,22 @@ fn send_telemetry(sock: &UdpSocket, tel_addr: Option<SocketAddrV4>, json: &str) 
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let bind_addr = arg_val(&args, "--bind").unwrap_or_else(|| "127.0.0.1:9000".to_string());
-    let air_addr_str = arg_val(&args, "--air").unwrap_or_else(|| "127.0.0.1:9050".to_string());
-    let tel_addr_str = arg_val(&args, "--telemetry").unwrap_or_else(|| "127.0.0.1:9900".to_string());
-    let ota_secret = arg_val(&args, "--ota-secret").unwrap_or_else(|| "orbit-day0-dev-secret".to_string());
+    let bind_addr = arg_val(&args, "--bind")
+        .or_else(|| env::var("ORBIT_BIND").ok())
+        .unwrap_or_else(|| "127.0.0.1:9000".to_string());
+    let tel_addr_str = arg_val(&args, "--telemetry")
+        .or_else(|| env::var("ORBIT_TELEMETRY").ok())
+        .unwrap_or_else(|| "127.0.0.1:9900".to_string());
+    let ota_secret = arg_val(&args, "--ota-secret")
+        .or_else(|| env::var("ORBIT_SECRET").ok())
+        .unwrap_or_else(|| "orbit-day0-dev-secret".to_string());
 
     let sock = UdpSocket::bind(&bind_addr).expect("failed to bind orbit-alu UDP socket");
     let _ = sock.set_read_timeout(Some(Duration::from_millis(25)));
     let tel_addr: Option<SocketAddrV4> = tel_addr_str.parse().ok();
-    let air_addr: Option<SocketAddrV4> = air_addr_str.parse().ok();
 
     let pid = std::process::id();
-    eprintln!(
-        "[orbit-alu pid={pid}] ONLINE at {bind_addr} | air={air_addr_str} | ZERO persistent local RAM"
-    );
+    eprintln!("[orbit-alu pid={pid}] ONLINE at {bind_addr} | ZERO persistent local RAM");
     send_telemetry(
         &sock,
         tel_addr,
@@ -94,16 +94,15 @@ fn main() {
     );
 
     // Strictly bounded transient stack scratchpad: at most 8 in-flight stripes being reassembled
-    // simultaneously (wiped immediately upon k=4 arrival or 450ms timeout for splice phase shifts).
-    // ZERO puzzle state or star bridges live in local memory!
+    // simultaneously (wiped immediately upon k=4 arrival or 450ms timeout).
     let mut slots: [TransientStripe; 8] = Default::default();
     let mut rx_buf = [0u8; 2048];
     let mut tx_buf = [0u8; 2048];
 
-    // Pure boot counter notice (1 = this fresh blank process just respawned after kill -9)
+    // Ephemeral 1-lap notices (if killed mid-handoff, Ring 1 STILL carries pending_star in ocean!)
     let mut kill_notice_pending: u32 = 1;
-    // Transient signed outbound route-splice rule (expires after 1.2s; guarantees all 6 fresh
-    // RS shards switch routes atomically together on hibernate/reroute!)
+    let mut transient_star_handoff: Option<(u8, i64, Instant)> = None;
+    let mut last_confirmed_star_mask: u32 = 0;
     let mut pending_route_splice: Option<(u16, u8, [RouteHop; MAX_HOPS], Instant)> = None;
     let mut last_ctrl_nonce: u64 = 0;
 
@@ -111,11 +110,15 @@ fn main() {
         let (n, _src) = match sock.recv_from(&mut rx_buf) {
             Ok(v) => v,
             Err(_) => {
-                // Wipe stale transient stripes (>450ms, covers full Earth orbit phase split on wake!)
                 let now = Instant::now();
                 for s in &mut slots {
                     if s.active && now.duration_since(s.first_seen) > Duration::from_millis(450) {
                         s.wipe();
+                    }
+                }
+                if let Some((_, _, exp)) = transient_star_handoff {
+                    if now >= exp {
+                        transient_star_handoff = None;
                     }
                 }
                 continue;
@@ -123,11 +126,11 @@ fn main() {
         };
 
         let start_inst = Instant::now();
-        let Some(mut pkt) = OrbitPacket::decode(&rx_buf[..n]) else {
+        let Some(pkt) = OrbitPacket::decode(&rx_buf[..n]) else {
             continue;
         };
 
-        // --- CASE 0: Signed Control Packet (Atomic outbound hibernate / reroute!) ---
+        // --- CASE 0: Signed Control Packet (Atomic outbound hibernate / reroute) ---
         if pkt.kind == PacketKind::Control {
             if let Some(ctrl) = ControlPayload::decode(&pkt.payload[..pkt.payload_len as usize]) {
                 if ctrl.verify(ota_secret.as_bytes()) && ctrl.nonce > last_ctrl_nonce {
@@ -167,14 +170,13 @@ fn main() {
             continue;
         }
 
-        // Expire transient outbound splice window
         if let Some((_, _, _, exp)) = pending_route_splice {
             if Instant::now() >= exp {
                 pending_route_splice = None;
             }
         }
 
-        // --- CASE 1: Golden Wave OTA returned home after circling Earth! ---
+        // --- CASE 1: Golden Wave OTA returned home after circling Earth ---
         if pkt.kind == PacketKind::OtaWave {
             if let Some(wave) = OtaWavePayload::decode(&pkt.payload[..pkt.payload_len as usize]) {
                 let valid = wave.verify(ota_secret.as_bytes());
@@ -195,90 +197,15 @@ fn main() {
             continue;
         }
 
-        // --- CASE 2: Heartbeat Ring (Ring 0) or Workspace Stripe (Ring >= 1) ---
+        // --- CASE 2: Reed-Solomon Multi-Shard Stripe Reassembly (k=4, m=2) ---
         let k = (pkt.data_shards as usize).clamp(1, DATA_K);
         let m = (pkt.parity_shards as usize).min(PARITY_M);
         let total = k + m;
-
-        // Fast-path uncoded single-packet Heartbeat (k=1, m=0)
-        if total == 1 && pkt.ring_id == RING_HEARTBEAT {
-            let now = now_ms();
-            let rtt_ms = if pkt.lap_start_ms > 0 {
-                now.saturating_sub(pkt.lap_start_ms)
-            } else {
-                0
-            };
-            if let Some(mut hb) = HeartbeatPayload::decode(&pkt.payload[..pkt.payload_len as usize]) {
-                hb.total_laps += 1;
-                if kill_notice_pending > 0 {
-                    hb.total_alu_kills_survived += kill_notice_pending;
-                    kill_notice_pending = 0;
-                }
-                // Check Room-Air @air L1 for any statelessly committed star (air[0] == 254)!
-                let mut air_check = [0u8; 16];
-                if fetch_air_registers(&sock, air_addr, &mut air_check) && air_check[0] == 254 {
-                    let day = air_check[1];
-                    let ans = i64::from_be_bytes(air_check[8..16].try_into().unwrap());
-                    if (1..=25).contains(&day) {
-                        hb.stars[(day - 1) as usize] = ans;
-                        hb.star_mask |= 1u32 << (day - 1);
-                        hb.active_day = day;
-                        air_check[0] = 255; // Mark committed in @air!
-                        push_air_registers(&sock, air_addr, &air_check);
-                    }
-                }
-                let plen = hb.encode(&mut pkt.payload);
-                pkt.payload_len = plen as u16;
-                pkt.lap += 1;
-                let alu_dwell = start_inst.elapsed().as_micros() as u32;
-                let total_dwell = pkt.total_dwell_us.saturating_add(alu_dwell);
-                let duty_pct = if rtt_ms > 0 {
-                    let total_us = (rtt_ms as f64) * 1000.0;
-                    ((total_us - total_dwell as f64).max(0.0) / total_us) * 100.0
-                } else {
-                    99.95
-                };
-                pkt.total_dwell_us = 0;
-                pkt.lap_start_ms = now;
-                pkt.hop_idx = 0;
-
-                if let Some(next_hop) = pkt.advance_hop() {
-                    if let Some(len) = pkt.encode(&mut tx_buf) {
-                        let dst = SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port);
-                        let _ = sock.send_to(&tx_buf[..len], dst);
-                    }
-                }
-
-                let star_count = hb.star_mask.count_ones();
-                send_telemetry(
-                    &sock,
-                    tel_addr,
-                    &format!(
-                        r#"{{"event":"heartbeat","lap":{},"rtt_ms":{},"dwell_us":{},"photon_duty_pct":{:.4},"ecc_heals":{},"kills_survived":{},"stars":{},"active_day":{},"star_day1":{},"born_ms":{},"ts":{}}}"#,
-                        hb.total_laps,
-                        rtt_ms,
-                        total_dwell,
-                        duty_pct,
-                        hb.total_ecc_heals,
-                        hb.total_alu_kills_survived,
-                        star_count,
-                        hb.active_day,
-                        hb.stars[0],
-                        hb.born_epoch_ms,
-                        now
-                    ),
-                );
-            }
-            continue;
-        }
-
-        // --- Reed-Solomon Multi-Shard Stripe Reassembly (k=4, m=2) ---
         let s_idx = pkt.shard_idx as usize;
         if s_idx >= TOTAL_N || (pkt.payload_len as usize) > SHARD_LEN {
             continue;
         }
 
-        // Find or allocate transient slot for (ring_id, lap, stripe_id)
         let mut slot_i = None;
         for (i, s) in slots.iter().enumerate() {
             if s.active && s.ring_id == pkt.ring_id && s.lap == pkt.lap && s.stripe_id == pkt.stripe_id {
@@ -289,7 +216,6 @@ fn main() {
         let slot_i = match slot_i {
             Some(i) => i,
             None => {
-                // Pick first inactive or oldest slot
                 let mut pick = 0;
                 let mut oldest = Instant::now();
                 for (i, s) in slots.iter().enumerate() {
@@ -316,13 +242,12 @@ fn main() {
         let slot = &mut slots[slot_i];
         let bit = 1u8 << s_idx;
         if (slot.received_mask & bit) != 0 {
-            continue; // Duplicate shard
+            continue;
         }
         slot.received_mask |= bit;
         let plen = pkt.payload_len as usize;
         slot.shards[s_idx][..plen].copy_from_slice(&pkt.payload[..plen]);
 
-        // Once ANY `k` shards arrive out of `k + m`, immediately reconstruct & launch back into orbit!
         if slot.received_mask.count_ones() as usize == k {
             let mut present: [Option<&[u8]>; TOTAL_N] = [None; TOTAL_N];
             for i in 0..total {
@@ -371,23 +296,14 @@ fn main() {
                         hb.total_alu_kills_survived += kill_notice_pending;
                         kill_notice_pending = 0;
                     }
-                    // Fold any statelessly committed star from Room-Air @air L1 into BOTH heartbeat chambers!
-                    let mut air_check = [0u8; 16];
-                    if fetch_air_registers(&sock, air_addr, &mut air_check)
-                        && (air_check[0] == 254 || air_check[0] == 255)
-                    {
-                        let day = air_check[1];
-                        let ans = i64::from_be_bytes(air_check[8..16].try_into().unwrap());
+                    if let Some((day, ans, _)) = transient_star_handoff {
                         if (1..=25).contains(&day) {
                             hb.stars[(day - 1) as usize] = ans;
                             hb.star_mask |= 1u32 << (day - 1);
                             hb.active_day = day;
-                            if air_check[0] == 254 {
-                                air_check[0] = 255;
-                                push_air_registers(&sock, air_addr, &air_check);
-                            }
                         }
                     }
+                    last_confirmed_star_mask = hb.star_mask;
                     hb.encode(&mut stripe_buf);
 
                     let alu_dwell = start_inst.elapsed().as_micros() as u32;
@@ -408,15 +324,7 @@ fn main() {
                         }
                     }
 
-                    retransmit_rs_stripe(
-                        &sock,
-                        &out_tmpl,
-                        &stripe_buf,
-                        k,
-                        m,
-                        now,
-                        &mut tx_buf,
-                    );
+                    retransmit_rs_stripe(&sock, &out_tmpl, &stripe_buf, k, m, now, &mut tx_buf);
 
                     send_telemetry(
                         &sock,
@@ -440,67 +348,72 @@ fn main() {
                 }
             } else {
                 // --- WORKSPACE RING (Active AoC Program!) ---
-                // Sync 16-byte @air registers with Acoustic Room-Air L1 loop!
-                let mut air_regs = [0u8; 16];
-                let got_air = fetch_air_registers(&sock, air_addr, &mut air_regs);
-
+                // 16-byte @reg lives strictly inline inside the circulating ocean stripe!
+                let mut regs = [0u8; 16];
                 if let Some((chunk_idx, total_chunks, outcome)) =
-                    execute_workspace_stripe(&mut stripe_buf, &mut air_regs, got_air)
+                    execute_workspace_stripe(&mut stripe_buf, &mut regs, false)
                 {
-                    push_air_registers(&sock, air_addr, &air_regs);
+                    let flags = u16::from_be_bytes([stripe_buf[8], stripe_buf[9]]);
+                    let pending_day = stripe_buf[10];
+                    let pending_val = i64::from_be_bytes(stripe_buf[11..19].try_into().unwrap());
 
                     if let Some((day, val)) = outcome.committed_star {
-                        // Store commit handshake strictly inside Room-Air @air L1 (zero local RAM!)
-                        // so even an immediate `kill -9` before Ring 0 arrives loses NOTHING!
-                        air_regs[0] = 254;
-                        air_regs[1] = day;
-                        air_regs[8..16].copy_from_slice(&val.to_be_bytes());
-                        push_air_registers(&sock, air_addr, &air_regs);
-
+                        transient_star_handoff = Some((day, val, Instant::now() + Duration::from_millis(800)));
                         eprintln!(
-                            "[orbit-alu] STAR COMMITTED INTO @air L1! Day {} = {} (in {} VM steps, healed={} shards)",
+                            "[orbit-alu] STAR COMMITTED! Day {} = {} (in {} VM steps, healed={} shards)",
                             day, val, outcome.steps, healed
                         );
                         send_telemetry(
                             &sock,
                             tel_addr,
                             &format!(
-                                r#"{{"event":"star_committed","day":{},"answer":{},"steps":{},"healed":{},"air_hex":"{}","ts":{}}}"#,
+                                r#"{{"event":"star_committed","day":{},"answer":{},"steps":{},"healed":{},"reg_hex":"{}","ts":{}}}"#,
                                 day,
                                 val,
                                 outcome.steps,
                                 healed,
-                                hex16(&air_regs),
+                                hex16(&regs),
                                 now
                             ),
                         );
+                        // Keep Ring 1 orbiting until Ring 0 Heartbeat confirms it folded the star
+                        // (so an immediate `kill -9` before Ring 0 arrives still cannot lose the answer!)
+                        retransmit_rs_stripe(&sock, &tmpl, &stripe_buf, k, m, now, &mut tx_buf);
+                    } else if (flags & 2) != 0 && (1..=25).contains(&pending_day) {
+                        // A star is riding in orbit awaiting Ring 0 confirmation!
+                        let confirmed = (last_confirmed_star_mask & (1u32 << (pending_day - 1))) != 0;
+                        if !confirmed {
+                            transient_star_handoff = Some((
+                                pending_day,
+                                pending_val,
+                                Instant::now() + Duration::from_millis(800),
+                            ));
+                            retransmit_rs_stripe(&sock, &tmpl, &stripe_buf, k, m, now, &mut tx_buf);
+                        }
+                        // Once confirmed in Ring 0, drain Ring 1 cleanly!
                     } else {
                         send_telemetry(
                             &sock,
                             tel_addr,
                             &format!(
-                                r#"{{"event":"workspace_step","ring_id":{},"chunk":{},"total_chunks":{},"lap":{},"steps":{},"healed":{},"air_hex":"{}","ts":{}}}"#,
+                                r#"{{"event":"workspace_step","ring_id":{},"chunk":{},"total_chunks":{},"lap":{},"steps":{},"healed":{},"reg_hex":"{}","ts":{}}}"#,
                                 tmpl.ring_id,
                                 chunk_idx,
                                 total_chunks,
                                 tmpl.lap + 1,
                                 outcome.steps,
                                 healed,
-                                hex16(&air_regs),
+                                hex16(&regs),
                                 now
                             ),
                         );
-                    }
-
-                    // Keep circulating until solved & committed (phase >= 254)
-                    let phase = air_regs[0];
-                    if phase < 254 && outcome.committed_star.is_none() {
-                        retransmit_rs_stripe(&sock, &tmpl, &stripe_buf, k, m, now, &mut tx_buf);
+                        if regs[0] < 254 {
+                            retransmit_rs_stripe(&sock, &tmpl, &stripe_buf, k, m, now, &mut tx_buf);
+                        }
                     }
                 }
             }
 
-            // IMMEDIATELY WIPE transient scratchpad! Zero persistent bytes remain!
             slot.wipe();
         }
     }
@@ -528,7 +441,6 @@ fn retransmit_rs_stripe(
         let _ = encode_stripe(&d_slices[..k], &mut p_slices[..m]);
     }
 
-    // Normalize template route to canonical Eastbound order before interleaving East/West shards
     let mut base = *tmpl;
     let hc = base.hop_count as usize;
     let has_home = hc > 0 && base.hops[0].region_id == 0;
@@ -566,7 +478,6 @@ fn retransmit_rs_stripe(
         };
         out.payload[..SHARD_LEN].copy_from_slice(src);
 
-        // Interleave odd shards Westbound for true dual-ring fault tolerance!
         if shard_i % 2 == 1 && hc > 2 {
             out.route_dir = 1;
             if has_home {
@@ -578,8 +489,6 @@ fn retransmit_rs_stripe(
             out.route_dir = 0;
         }
 
-        // If Home is in the route (index 0), advance to hop 1 (first cloud node);
-        // If Hibernating (no Home in route), launch straight to hop 0 (first cloud node)!
         let next_hop = if has_home {
             out.hop_idx = 0;
             out.advance_hop()
@@ -594,32 +503,6 @@ fn retransmit_rs_stripe(
                 let _ = sock.send_to(&tx_buf[..len], dst);
             }
         }
-    }
-}
-
-fn fetch_air_registers(sock: &UdpSocket, air_addr: Option<SocketAddrV4>, out: &mut [u8; 16]) -> bool {
-    let Some(addr) = air_addr else { return false };
-    let Ok(tmp) = UdpSocket::bind("127.0.0.1:0") else { return false };
-    let _ = tmp.set_read_timeout(Some(Duration::from_millis(80)));
-    let _ = tmp.send_to(b"GET_AIR", addr);
-    let mut buf = [0u8; 32];
-    if let Ok((n, _)) = tmp.recv_from(&mut buf) {
-        if n >= 16 {
-            out.copy_from_slice(&buf[..16]);
-            return true;
-        }
-    }
-    let _ = sock;
-    false
-}
-
-fn push_air_registers(_sock: &UdpSocket, air_addr: Option<SocketAddrV4>, regs: &[u8; 16]) {
-    let Some(addr) = air_addr else { return };
-    if let Ok(tmp) = UdpSocket::bind("127.0.0.1:0") {
-        let mut msg = [0u8; 24];
-        msg[0..8].copy_from_slice(b"SET_AIR:");
-        msg[8..24].copy_from_slice(regs);
-        let _ = tmp.send_to(&msg, addr);
     }
 }
 

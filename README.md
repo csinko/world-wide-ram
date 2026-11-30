@@ -2,7 +2,7 @@
 
 **A computer with zero RAM and zero hard drive.**
 
-Its L1 cache is sound waves in your room (`@air`), its main RAM is mid-flight photons orbiting Earth through undersea fiber-optic cables (`@ocean`), a chaos assassin runs `kill -9` on the local CPU every 10 seconds to prove it holds zero state, software updates circle the planet in 350 milliseconds without SSH, and its heartbeat must stay alive nonstop for all 25 days of Advent of Code.
+Its 16-byte register file rides directly inside circulating packet headers (`@reg`), its main RAM is mid-flight photons orbiting Earth through undersea fiber-optic cables (`@ocean`), a chaos assassin can `kill -9` the local CPU at any instant without losing state, updates circle the planet in ~350ms without SSH, and its heartbeat must stay alive nonstop for all 25 days of Advent of Code.
 
 ---
 
@@ -18,76 +18,45 @@ Its L1 cache is sound waves in your room (`@air`), its main RAM is mid-flight ph
       │  HOME (ALU)  │ ─────────▶ │ FRANKFURT │ ──────────▶ │   TOKYO   │
       │  0 B local   │ ◀───────── │ reflector │ ◀────────── │ reflector │
       │ `kill -9`ed! │    110ms   └───────────┘    110ms    └─────┬─────┘
-      └──────┬───────┘                                            │
-             │ 35ms sonar                                         ▼
-      ┌──────┴───────┐                                      ┌───────────┐
-      │ @air L1 (16B)│                                      │  SYDNEY   │
-      │  Room Sound  │                                      │ reflector │
-      └──────────────┘                                      └───────────┘
+      └──────────────┘                                            │
+                                                                  ▼
+                                                            ┌───────────┐
+                                                            │  SYDNEY   │
+                                                            │ reflector │
+                                                            └───────────┘
 ```
 
-### Key Properties
-* **Zero External Rust Dependencies:** Pure-Rust GF(2^8) Cauchy Reed-Solomon (`4+2`), SHA-256 / HMAC-SHA256, lexer, parser, physics checker, bytecode compiler, stateless VM, and UDP reflectors — compiles in `<1s` and is 100% auditable.
+### Architecture & Infrastructure
+* **Zero External Rust Dependencies:** Pure-Rust GF(2^8) Cauchy Reed-Solomon (`4+2`), SHA-256 / HMAC-SHA256, lexer, parser, physics checker, bytecode compiler, stateless VM, and UDP reflectors — builds in `<1s`.
 * **Compile-Time Physics & `kill -9` Checker (`orbit-lang`):**
-  * `@air` is physically capped at **16 bytes** (sound waves in room air at ~35ms RTT). Exceeding it is a compile error (`E042`).
-  * Declaring unannotated local RAM is a compile error (`E009`) because it would vanish on `kill -9`.
-* **25-Day Dual-Chamber Heartbeat (`Ring 0`):** Two staggered Reed-Solomon heartbeat chambers (`lub-dub`) keep all solved stars and uptime orbiting Earth nonstop with zero bytes on disk.
-* **Zero-SSH Control Plane:**
-  * `orbit hibernate` / `orbit wake` — splice your laptop out of the live ring (pure cloud orbit while you sleep) and splice back in mid-flight.
-  * `orbit reroute` — dynamically add/remove continents mid-flight via signed source-route control packets.
-  * `orbit deploy-wave <v>` — cryptographically signed Golden Wave OTA rolling across all continents in ~350ms with a 2-second anti-brick watchdog.
-  * `orbit abort --ring 1` — cleanly flush a daily workspace ring without touching the 25-day Heartbeat.
+  * `@reg` is capped at **16 bytes** (in-packet L1 register header). Exceeding it fails compilation (`E042`).
+  * Declaring unannotated local RAM fails compilation (`E009`).
+* **Real Stakes (No Artificial Cloud Healers):** Bounce nodes are strictly zero-buffer stateless forwarders. Keeping the Dual-Chamber Heartbeat alive for 25 straight days relies on real Reed-Solomon fault tolerance + careful live operations.
+* **Nix + IaC + CI/CD:**
+  * [`flake.nix`](flake.nix) builds reproducible Rust packages, a declarative **NixOS reflector module**, and a reproducible **OCI container image** for Mission Control.
+  * [`infra/opentofu`](infra/opentofu) provisions the 3 bare-VPS reflectors with UDP-only firewall rules (zero K8s overhead on the fiber path).
+  * [`infra/k8s/mission-control.yaml`](infra/k8s/mission-control.yaml) scales the **public read-only Mission Control viewer tier** (`2 → 10` pods via HPA, 10 Hz coalesced SSE fan-out, slow-client backpressure protection, `/healthz` + `/metrics`).
+  * [`.github/workflows`](.github/workflows) runs CI (`cargo test`, release build, compiler checks, Node syntax) and CD (checksummed release binaries + Nix-built GHCR OCI image on tags).
 
 ---
 
 ## 1-Command Local Quickstart
 
 ```bash
-# Run the full 4-Continent Digital Twin + Mission Control (http://localhost:8080)
+# Optional: copy orbit.env.example -> .orbit.env to customize defaults
 ./orbit-demo.sh
 ```
 
 Then in a second terminal:
 ```bash
-# Check live heartbeat, photon duty cycle, ECC heals, and kill-9 survivals
 ./target/release/orbit status
-
-# Compile-check a valid .orb program vs. one that breaks physics / zero-RAM rules
 ./target/release/orbit check examples/day0_sum.orb
-./target/release/orbit check examples/bad_air_overflow.orb
-
-# Inject a live AoC program + input into Ring 1 (Heartbeat Ring 0 stays untouched)
+./target/release/orbit check examples/bad_reg_overflow.orb
 ./target/release/orbit inject examples/day0_sum.orb --input examples/day0_input.txt
-
-# Splice Home OUT (pure cloud orbit) and BACK IN mid-flight — zero SSH!
 ./target/release/orbit hibernate
 ./target/release/orbit wake
-
-# Dynamically reroute continents mid-flight (e.g. drop Sydney -> Home/Frankfurt/Tokyo)
 ./target/release/orbit reroute --hops 0@127.0.0.1:9000,1@127.0.0.1:9101,2@127.0.0.1:9102
-
-# Launch a signed Golden Wave OTA v2 across every continent in ~350ms (zero SSH!)
 ./target/release/orbit deploy-wave 2
-```
-
----
-
-## Deploying to Real Global Cloud Nodes (Day 0)
-
-Deploy the eternal 15-line source-routed reflector **once** to 3 cheap VPSes (e.g., Frankfurt, Tokyo, Sydney), then close SSH for the rest of December:
-
-```bash
-cargo build --release --bin orbit-reflector
-./deploy/deploy-reflector.sh root@fra.example.com frankfurt 1 <YOUR_IP>:9900 <SECRET> 9101
-./deploy/deploy-reflector.sh root@tyo.example.com tokyo     2 <YOUR_IP>:9900 <SECRET> 9102
-./deploy/deploy-reflector.sh root@syd.example.com sydney    3 <YOUR_IP>:9900 <SECRET> 9103
-```
-
-Then ignite your real planetary ring:
-```bash
-./target/release/orbit ignite \
-  --home <YOUR_PUBLIC_IP>:9000 \
-  --hops <FRA_IP>:9101,<TYO_IP>:9102,<SYD_IP>:9103
 ```
 
 ---
@@ -97,10 +66,12 @@ Then ignite your real planetary ring:
 | Path | Description |
 | :--- | :--- |
 | [`crates/orbit-proto`](crates/orbit-proto) | Wire format, source-routed itinerary headers, GF(2^8) Reed-Solomon, SHA-256 / HMAC-SHA256 |
-| [`crates/orbit-lang`](crates/orbit-lang) | `.orb` compiler, physics memory checker, `kill -9` checker, compact `.orbc` bytecode emitter |
-| [`crates/orbit-vm`](crates/orbit-vm) | Stateless `orbit-alu` executor + `orbit-assassin` (`SIGKILL` chaos supervisor) |
+| [`crates/orbit-lang`](crates/orbit-lang) | `.orb` compiler, `@reg`/`@regional`/`@ocean` physics checker, `kill -9` checker, `.orbc` emitter |
+| [`crates/orbit-vm`](crates/orbit-vm) | Stateless `orbit-alu` executor + `orbit-assassin` (`SIGKILL` supervisor) |
 | [`crates/orbit-reflector`](crates/orbit-reflector) | Eternal zero-buffer bounce node + Golden Wave OTA + signed live route splicing |
-| [`crates/orbit-sim`](crates/orbit-sim) | Local 4-continent Digital Twin + 16-byte `@air` room-sonar loop |
-| [`crates/orbit-cli`](crates/orbit-cli) | `orbit` CLI (`check`, `compile`, `ignite`, `inject`, `hibernate`, `wake`, `reroute`, `abort`, `deploy-wave`, `status`) |
-| [`mission-control`](mission-control) | Passive read-only telemetry tap & simple functional live dashboard (`:8080`) |
-| [`examples`](examples) | Sample `.orb` programs & test inputs |
+| [`crates/orbit-sim`](crates/orbit-sim) | Local 4-continent Digital Twin |
+| [`crates/orbit-cli`](crates/orbit-cli) | `orbit` CLI with `.orbit.env` / `ORBIT_*` auto-config & `--format ints\|ascii` |
+| [`mission-control`](mission-control) | High-scale read-only telemetry fan-out server (`:8080`, `/events`, `/api/state`, `/healthz`, `/metrics`) |
+| [`infra/opentofu`](infra/opentofu) | OpenTofu IaC for bare global reflector VPSes (UDP-only firewall, zero SSH post-Day 0) |
+| [`infra/k8s`](infra/k8s) | Kubernetes Deployment + HPA for scaling the public read-only observatory |
+| [`flake.nix`](flake.nix) | Nix packages, devShell, `nixosModules.reflector`, and reproducible OCI container image |

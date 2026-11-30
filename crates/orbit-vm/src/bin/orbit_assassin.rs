@@ -19,12 +19,16 @@ fn now_ms() -> u64 {
 fn main() {
     let args: Vec<String> = env::args().collect();
     let interval_secs: u64 = arg_val(&args, "--interval")
+        .or_else(|| env::var("ORBIT_KILL_SECS").ok())
         .and_then(|s| s.parse().ok())
         .unwrap_or(10);
     let alu_bin = arg_val(&args, "--bin").unwrap_or_else(|| "orbit-alu".to_string());
-    let bind = arg_val(&args, "--bind").unwrap_or_else(|| "127.0.0.1:9000".to_string());
-    let air = arg_val(&args, "--air").unwrap_or_else(|| "127.0.0.1:9050".to_string());
-    let tel = arg_val(&args, "--telemetry").unwrap_or_else(|| "127.0.0.1:9900".to_string());
+    let bind = arg_val(&args, "--bind")
+        .or_else(|| env::var("ORBIT_BIND").ok())
+        .unwrap_or_else(|| "127.0.0.1:9000".to_string());
+    let tel = arg_val(&args, "--telemetry")
+        .or_else(|| env::var("ORBIT_TELEMETRY").ok())
+        .unwrap_or_else(|| "127.0.0.1:9900".to_string());
 
     let sock = UdpSocket::bind("127.0.0.1:0").expect("bind assassin telemetry socket");
     let tel_addr: Option<SocketAddrV4> = tel.parse().ok();
@@ -36,14 +40,13 @@ fn main() {
 
     loop {
         let mut child = Command::new(&alu_bin)
-            .args(["--bind", &bind, "--air", &air, "--telemetry", &tel])
+            .args(["--bind", &bind, "--telemetry", &tel])
             .spawn()
             .expect("failed to spawn orbit-alu");
         let pid = child.id();
 
         thread::sleep(Duration::from_secs(interval_secs));
 
-        // Ruthless SIGKILL!
         let _ = child.kill();
         let _ = child.wait();
         kills += 1;

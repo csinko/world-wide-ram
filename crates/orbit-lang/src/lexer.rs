@@ -2,7 +2,7 @@ use crate::checker::CheckError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TokenKind {
-    AtAir,
+    AtReg,
     AtRegional,
     AtOcean,
     KwReg,
@@ -86,14 +86,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             }
             let tier = &src[start..i];
             let kind = match tier {
-                "air" => TokenKind::AtAir,
+                "reg" => TokenKind::AtReg,
                 "regional" => TokenKind::AtRegional,
                 "ocean" => TokenKind::AtOcean,
                 other => {
                     return Err(CheckError::new(
                         "E001",
                         line,
-                        format!("unknown memory tier '@{other}' — valid tiers are @air, @regional, @ocean"),
+                        format!("unknown memory tier '@{other}' — valid tiers are @reg, @regional, @ocean"),
                     ))
                 }
             };

@@ -323,19 +323,19 @@ mod tests {
     #[test]
     fn executes_sum_program_statelessly_across_chunks() {
         let src = r#"
-            @air reg phase: u8 = 0
-            @air reg answer: i64 = 0
+            @reg reg phase: u8 = 0
+            @reg reg answer: i64 = 0
             @ocean ring nums: [i64; 16]
 
-            pass SUM when @air.phase == 0 {
+            pass SUM when @reg.phase == 0 {
                 let i = 0;
                 while i < pkt.len {
-                    @air.answer = @air.answer + pkt[i];
+                    @reg.answer = @reg.answer + pkt[i];
                     i = i + 1;
                 }
                 if pkt.is_last {
-                    @air.phase = 1;
-                    commit_star(1, @air.answer);
+                    @reg.phase = 1;
+                    commit_star(1, @reg.answer);
                 }
             }
         "#;

@@ -2,5 +2,10 @@
 node_modules/
 *.orbc
 .env
+.orbit.env
 *.key
 .DS_Store
+result
+result-*
+.terraform/
+*.tfstate*

@@ -258,9 +258,9 @@ mod tests {
         assert_eq!(errs[0].code, "E009");
 
         let bad_air = r#"
-            @air reg a: i64 = 0
-            @air reg b: i64 = 0
-            @air reg c: u8 = 0
+            @reg reg a: i64 = 0
+            @reg reg b: i64 = 0
+            @reg reg c: u8 = 0
             pass NOOP when true { }
         "#;
         let errs = compile_source(bad_air).unwrap_err();
@@ -270,19 +270,19 @@ mod tests {
     #[test]
     fn compiles_valid_day0_program() {
         let src = r#"
-            @air reg phase: u8 = 0
-            @air reg answer: i64 = 0
+            @reg reg phase: u8 = 0
+            @reg reg answer: i64 = 0
             @ocean ring nums: [i64; 128]
 
-            pass SUM when @air.phase == 0 {
+            pass SUM when @reg.phase == 0 {
                 let i = 0;
                 while i < pkt.len {
-                    @air.answer = @air.answer + pkt[i];
+                    @reg.answer = @reg.answer + pkt[i];
                     i = i + 1;
                 }
                 if pkt.is_last {
-                    @air.phase = 1;
-                    commit_star(1, @air.answer);
+                    @reg.phase = 1;
+                    commit_star(1, @reg.answer);
                 }
             }
         "#;

@@ -1,24 +1,24 @@
-// Day 0 Warmup: Sum integers orbiting the Earth into 16-byte living-room @air RAM,
+// Day 0 Warmup: Sum integers orbiting Earth into the 16-byte @reg packet header,
 // then commit Star #1 directly into the permanent 25-day Heartbeat!
 
-@air   reg phase: u8 = 0
-@air   reg reserved: u8 = 0
-@air   reg flags: u16 = 0
-@air   reg count: u32 = 0
-@air   reg answer: i64 = 0
+@reg   reg phase: u8 = 0
+@reg   reg reserved: u8 = 0
+@reg   reg flags: u16 = 0
+@reg   reg count: u32 = 0
+@reg   reg answer: i64 = 0
 
 @ocean ring numbers: [i64; 512]
 
-pass SUM_ORBIT when @air.phase == 0 {
+pass SUM_ORBIT when @reg.phase == 0 {
     let i = 0;
     while i < pkt.len {
-        @air.answer = @air.answer + pkt[i];
-        @air.count = @air.count + 1;
+        @reg.answer = @reg.answer + pkt[i];
+        @reg.count = @reg.count + 1;
         i = i + 1;
     }
 
     if pkt.is_last {
-        @air.phase = 255;
-        commit_star(1, @air.answer);
+        @reg.phase = 255;
+        commit_star(1, @reg.answer);
     }
 }

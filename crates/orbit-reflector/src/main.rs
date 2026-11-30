@@ -37,18 +37,26 @@ struct ActiveAbort {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    let bind_addr = arg_val(&args, "--bind").unwrap_or_else(|| "0.0.0.0:9101".to_string());
-    let region_name = arg_val(&args, "--region").unwrap_or_else(|| "frankfurt".to_string());
+    let bind_addr = arg_val(&args, "--bind")
+        .or_else(|| env::var("ORBIT_BIND").ok())
+        .unwrap_or_else(|| "0.0.0.0:9101".to_string());
+    let region_name = arg_val(&args, "--region")
+        .or_else(|| env::var("ORBIT_REGION").ok())
+        .unwrap_or_else(|| "frankfurt".to_string());
     let region_id: u8 = arg_val(&args, "--region-id")
+        .or_else(|| env::var("ORBIT_REGION_ID").ok())
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
-    let tel_addr_str = arg_val(&args, "--telemetry");
-    let ota_secret =
-        arg_val(&args, "--ota-secret").unwrap_or_else(|| "orbit-day0-dev-secret".to_string());
+    let tel_addr_str = arg_val(&args, "--telemetry").or_else(|| env::var("ORBIT_TELEMETRY").ok());
+    let ota_secret = arg_val(&args, "--ota-secret")
+        .or_else(|| env::var("ORBIT_SECRET").ok())
+        .unwrap_or_else(|| "orbit-day0-dev-secret".to_string());
     let sim_delay_ms: u64 = arg_val(&args, "--sim-delay-ms")
+        .or_else(|| env::var("ORBIT_SIM_DELAY_MS").ok())
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
-    let sim_loss_bps: u32 = arg_val(&args, "--sim-loss-bps") // basis points: 100 = 1.0%
+    let sim_loss_bps: u32 = arg_val(&args, "--sim-loss-bps")
+        .or_else(|| env::var("ORBIT_SIM_LOSS_BPS").ok())
         .and_then(|s| s.parse().ok())
         .unwrap_or(0);
 

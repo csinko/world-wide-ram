@@ -1,0 +1,87 @@
+# Kubernetes Manifests for ORBIT Public Mission Control (Read-Only Viewer Fan-Out Tier)
+# Note: The 3 global bounce reflectors run on bare VPS/NixOS (not K8s) for zero UDP jitter.
+# K8s is used strictly to horizontally scale the public read-only observatory for viral traffic!
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orbit-mission-control
+  labels:
+    app: orbit-mission-control
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: orbit-mission-control
+  template:
+    metadata:
+      labels:
+        app: orbit-mission-control
+    spec:
+      containers:
+        - name: mission-control
+          image: ghcr.io/orbit-aoc/mission-control:latest
+          env:
+            - name: ORBIT_HTTP_PORT
+              value: "8080"
+            - name: ORBIT_TEL_PORT
+              value: "9900"
+            - name: ORBIT_MAX_CLIENTS
+              value: "20000"
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: telemetry
+              containerPort: 9900
+              protocol: UDP
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "512Mi"
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orbit-mission-control
+spec:
+  selector:
+    app: orbit-mission-control
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8080
+      protocol: TCP
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: orbit-mission-control-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: orbit-mission-control
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 65
