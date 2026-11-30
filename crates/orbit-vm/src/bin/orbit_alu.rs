@@ -19,7 +19,7 @@ use std::fmt::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TRANSIENT_SLOTS: usize = 64;
+const TRANSIENT_SLOTS: usize = 128;
 const STRIPE_TIMEOUT: Duration = Duration::from_millis(450);
 
 struct AluConfig {
@@ -49,9 +49,15 @@ impl AluConfig {
     }
 }
 
-/// Transient shard reassembly buffer, wiped immediately once `k` shards arrive.
+/// Transient shard reassembly buffer; shard payloads are wiped immediately once `k` shards arrive.
+/// Completed slots briefly track late trailing shards (up to `STRIPE_TIMEOUT`) so directional
+/// asymmetry reordering is absorbed cleanly and only genuine dropped shards increment `ecc_heals`.
 struct TransientStripe {
     active: bool,
+    completed: bool,
+    reconstructed: bool,
+    data_shards: u8,
+    total_shards: u8,
     ring_id: u16,
     lap: u64,
     stripe_id: u32,
@@ -65,6 +71,10 @@ impl Default for TransientStripe {
     fn default() -> Self {
         Self {
             active: false,
+            completed: false,
+            reconstructed: false,
+            data_shards: 0,
+            total_shards: 0,
             ring_id: 0,
             lap: 0,
             stripe_id: 0,
@@ -77,12 +87,20 @@ impl Default for TransientStripe {
 }
 
 impl TransientStripe {
-    fn wipe(&mut self) {
-        self.active = false;
-        self.received_mask = 0;
+    fn wipe_payloads(&mut self) {
         for shard in &mut self.shards {
             shard.fill(0);
         }
+    }
+
+    fn wipe(&mut self) {
+        self.active = false;
+        self.completed = false;
+        self.reconstructed = false;
+        self.data_shards = 0;
+        self.total_shards = 0;
+        self.received_mask = 0;
+        self.wipe_payloads();
     }
 }
 
@@ -97,6 +115,7 @@ struct ChunkCarry {
 /// Strictly transient runtime coordination state (never stores AoC memory across kills).
 struct AluRuntime {
     slots: [TransientStripe; TRANSIENT_SLOTS],
+    pending_real_heals: [u64; 2],
     kill_notice_pending: u32,
     transient_star_handoff: Option<(u8, i64, Instant)>,
     last_confirmed_star_mask: u32,
@@ -112,6 +131,7 @@ impl Default for AluRuntime {
     fn default() -> Self {
         Self {
             slots: std::array::from_fn(|_| TransientStripe::default()),
+            pending_real_heals: [0, 0],
             kill_notice_pending: 1,
             transient_star_handoff: None,
             last_confirmed_star_mask: 0,
@@ -126,10 +146,25 @@ impl Default for AluRuntime {
 }
 
 impl AluRuntime {
+    fn finalize_slot(&mut self, slot_i: usize) {
+        let slot = &self.slots[slot_i];
+        if slot.active && slot.completed && slot.reconstructed && slot.ring_id == RING_HEARTBEAT {
+            let data_mask = (1u8 << slot.data_shards) - 1;
+            let missing_data = (data_mask & !slot.received_mask).count_ones() as u64;
+            if missing_data > 0 {
+                let chamber = ((slot.stripe_id >> 15) & 1) as usize;
+                self.pending_real_heals[chamber] =
+                    self.pending_real_heals[chamber].saturating_add(missing_data);
+            }
+        }
+        self.slots[slot_i].wipe();
+    }
+
     fn expire_transient_state(&mut self, now: Instant) {
-        for slot in &mut self.slots {
-            if slot.active && now.duration_since(slot.first_seen) > STRIPE_TIMEOUT {
-                slot.wipe();
+        for i in 0..TRANSIENT_SLOTS {
+            if self.slots[i].active && now.duration_since(self.slots[i].first_seen) > STRIPE_TIMEOUT
+            {
+                self.finalize_slot(i);
             }
         }
         if let Some((_, _, exp)) = self.transient_star_handoff {
@@ -178,8 +213,8 @@ impl AluRuntime {
             }
         }
 
+        self.finalize_slot(pick);
         let slot = &mut self.slots[pick];
-        slot.wipe();
         slot.active = true;
         slot.ring_id = pkt.ring_id;
         slot.lap = pkt.lap;
@@ -335,6 +370,15 @@ fn handle_stripe_shard(
         return;
     }
     rt.slots[slot_i].received_mask |= bit;
+
+    // Absorb late trailing shards from an already-decoded stripe without re-decoding.
+    if rt.slots[slot_i].completed {
+        if rt.slots[slot_i].received_mask.count_ones() as u8 >= rt.slots[slot_i].total_shards {
+            rt.slots[slot_i].wipe();
+        }
+        return;
+    }
+
     let plen = pkt.payload_len as usize;
     rt.slots[slot_i].shards[shard_idx][..plen].copy_from_slice(&pkt.payload[..plen]);
 
@@ -369,7 +413,15 @@ fn handle_stripe_shard(
     }
 
     let tmpl = rt.slots[slot_i].template;
-    rt.slots[slot_i].wipe();
+    if total > k {
+        rt.slots[slot_i].wipe_payloads();
+        rt.slots[slot_i].completed = true;
+        rt.slots[slot_i].reconstructed = healed > 0;
+        rt.slots[slot_i].data_shards = k as u8;
+        rt.slots[slot_i].total_shards = total as u8;
+    } else {
+        rt.slots[slot_i].wipe();
+    }
 
     if tmpl.ring_id == RING_HEARTBEAT {
         process_heartbeat_stripe(
@@ -531,7 +583,11 @@ fn process_heartbeat_stripe(
     };
 
     hb.total_laps += 1;
-    hb.total_ecc_heals += healed as u64;
+    let chamber = ((tmpl.stripe_id >> 15) & 1) as usize;
+    let confirmed_heals = rt.pending_real_heals[chamber];
+    rt.pending_real_heals[chamber] = 0;
+    hb.total_ecc_heals += confirmed_heals;
+    let _ = healed;
     if rt.kill_notice_pending > 0 {
         hb.total_alu_kills_survived += rt.kill_notice_pending;
         rt.kill_notice_pending = 0;
@@ -584,7 +640,7 @@ fn process_heartbeat_stripe(
             total_dwell,
             duty_pct,
             hb.total_ecc_heals,
-            healed,
+            confirmed_heals,
             hb.total_alu_kills_survived,
             hb.star_mask.count_ones(),
             hb.star_mask,

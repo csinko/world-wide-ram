@@ -24,6 +24,8 @@ struct ReflectorConfig {
     tel_addr: Option<SocketAddrV4>,
     ota_secret: String,
     sim_delay_ms: u64,
+    sim_west_offset_ms: u64,
+    sim_jitter_ms: u64,
     sim_loss_bps: u32,
 }
 
@@ -50,6 +52,14 @@ impl ReflectorConfig {
             .or_else(|| env::var("ORBIT_SIM_DELAY_MS").ok())
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
+        let sim_west_offset_ms = arg_val(&args, "--sim-west-offset-ms")
+            .or_else(|| env::var("ORBIT_SIM_WEST_OFFSET_MS").ok())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let sim_jitter_ms = arg_val(&args, "--sim-jitter-ms")
+            .or_else(|| env::var("ORBIT_SIM_JITTER_MS").ok())
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
         let sim_loss_bps = arg_val(&args, "--sim-loss-bps")
             .or_else(|| env::var("ORBIT_SIM_LOSS_BPS").ok())
             .and_then(|s| s.parse().ok())
@@ -62,6 +72,8 @@ impl ReflectorConfig {
             tel_addr,
             ota_secret,
             sim_delay_ms,
+            sim_west_offset_ms,
+            sim_jitter_ms,
             sim_loss_bps,
         }
     }
@@ -131,15 +143,30 @@ impl ReflectorState {
         }
     }
 
+    fn next_rand(&mut self) -> u64 {
+        // Xorshift64 PRNG for deterministic, dependency-free loss & jitter simulation.
+        self.rng_state ^= self.rng_state << 13;
+        self.rng_state ^= self.rng_state >> 7;
+        self.rng_state ^= self.rng_state << 17;
+        self.rng_state
+    }
+
     fn should_simulate_drop(&mut self, loss_bps: u32) -> bool {
         if loss_bps == 0 {
             return false;
         }
-        // Xorshift64 PRNG for deterministic, dependency-free loss simulation.
-        self.rng_state ^= self.rng_state << 13;
-        self.rng_state ^= self.rng_state >> 7;
-        self.rng_state ^= self.rng_state << 17;
-        ((self.rng_state % 10_000) as u32) < loss_bps
+        ((self.next_rand() % 10_000) as u32) < loss_bps
+    }
+
+    fn sim_leg_delay(&mut self, cfg: &ReflectorConfig, route_dir: u8) -> Duration {
+        let mut us = cfg.sim_delay_ms * 1000;
+        if route_dir == 1 {
+            us = us.saturating_add(cfg.sim_west_offset_ms * 1000);
+        }
+        if cfg.sim_jitter_ms > 0 {
+            us = us.saturating_add(self.next_rand() % (cfg.sim_jitter_ms * 1000 + 1));
+        }
+        Duration::from_micros(us)
     }
 }
 
@@ -381,7 +408,7 @@ fn forward_packet(
     if cfg.sim_delay_ms > 0 {
         let payload_copy = tx_buf[..len].to_vec();
         let sock_clone = sock.try_clone().expect("clone reflector UDP socket");
-        let delay = Duration::from_millis(cfg.sim_delay_ms);
+        let delay = st.sim_leg_delay(cfg, pkt.route_dir);
         std::thread::spawn(move || {
             std::thread::sleep(delay);
             let _ = sock_clone.send_to(&payload_copy, dst);

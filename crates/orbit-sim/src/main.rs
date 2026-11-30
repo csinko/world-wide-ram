@@ -46,6 +46,14 @@ fn main() {
         .or_else(|| env::var("ORBIT_LOSS_BPS").ok())
         .and_then(|s| s.parse().ok())
         .unwrap_or(150);
+    let west_offset_ms: u64 = arg_val(&args, "--west-offset-ms")
+        .or_else(|| env::var("ORBIT_SIM_WEST_OFFSET_MS").ok())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(2);
+    let jitter_ms: u64 = arg_val(&args, "--jitter-ms")
+        .or_else(|| env::var("ORBIT_SIM_JITTER_MS").ok())
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
     let telemetry = arg_val(&args, "--telemetry")
         .or_else(|| env::var("ORBIT_TELEMETRY").ok())
         .unwrap_or_else(|| "127.0.0.1:9900".to_string());
@@ -72,6 +80,10 @@ fn main() {
                 id,
                 "--sim-delay-ms",
                 delay_ms,
+                "--sim-west-offset-ms",
+                &west_offset_ms.to_string(),
+                "--sim-jitter-ms",
+                &jitter_ms.to_string(),
                 "--sim-loss-bps",
                 &loss_bps.to_string(),
                 "--telemetry",
@@ -85,8 +97,10 @@ fn main() {
     }
 
     eprintln!(
-        "[orbit-sim] digital twin online: Frankfurt(9101) -> Tokyo(9102) -> Sydney(9103) | loss={:.2}%",
-        loss_bps as f64 / 100.0
+        "[orbit-sim] digital twin online: Frankfurt(9101) -> Tokyo(9102) -> Sydney(9103) | loss={:.2}% west_asym=+{}ms/hop jitter={}ms",
+        loss_bps as f64 / 100.0,
+        west_offset_ms,
+        jitter_ms
     );
 
     loop {
