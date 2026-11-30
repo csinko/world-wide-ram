@@ -1,36 +1,47 @@
-variable "hcloud_token" {
-  type      = string
-  sensitive = true
+variable "project_id" {
+  type        = string
+  description = "GCP Project ID (with Compute Engine API enabled)"
 }
 
 variable "orbit_secret" {
   type        = string
   sensitive   = true
-  description = "Shared HMAC-SHA256 secret for Golden Wave OTA & signed route splicing"
+  description = "Shared 32-byte HMAC-SHA256 secret for Golden Wave OTA & signed route splicing"
 }
 
-variable "telemetry_endpoint" {
+variable "release_base_url" {
   type        = string
-  description = "Public IP:port of Mission Control passive UDP tap (e.g. 203.0.113.10:9900)"
+  description = "Base URL hosting the prebuilt x86_64-linux orbit-reflector binary (e.g. GitHub Release)"
 }
 
-variable "reflector_release_url" {
+variable "repo_raw_base" {
   type        = string
-  description = "URL to prebuilt x86_64-linux orbit-reflector binary from GitHub Releases"
+  description = "Raw GitHub URL to mission-control directory (e.g. https://raw.githubusercontent.com/<you>/orbit/main/mission-control)"
 }
 
-variable "server_type" {
+variable "domain" {
+  type        = string
+  default     = ""
+  description = "Public domain for Mission Control automatic HTTPS via Caddy (leave blank for HTTP on IP)"
+}
+
+variable "reflector_machine_type" {
   type    = string
-  default = "cpx11"
+  default = "e2-micro"
 }
 
-variable "ssh_key_names" {
-  type    = list(string)
-  default = []
+variable "mission_control_machine_type" {
+  type    = string
+  default = "e2-small"
+}
+
+variable "max_viewers" {
+  type    = number
+  default = 20000
 }
 
 variable "allow_ssh" {
   type        = bool
   default     = false
-  description = "Keep false after Day 0 for 100% zero-SSH planetary operations!"
+  description = "Keep false post-Day 0 for 100% zero-SSH planetary operations"
 }

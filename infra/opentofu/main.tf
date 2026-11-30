@@ -1,78 +1,183 @@
-# OpenTofu / Terraform IaC for ORBIT's 3 Global Stateless Reflector Nodes
-# (Bare VPSes via Hetzner Cloud — zero Kubernetes overhead on the UDP fiber path!)
+# OpenTofu / Terraform IaC for ORBIT on Google Cloud Platform (GCP Premium Tier)
+#
+# Provisions:
+#   - 1 Global VPC spanning 4 continents over Google's private subsea fiber network
+#   - 3 Stateless UDP Reflectors: Frankfurt (europe-west3), Tokyo (asia-northeast1), Sydney (australia-southeast1)
+#   - 1 High-Scale Public Mission Control node (us-central1) with Caddy automatic HTTPS
 #
 # Usage:
-#   cd infra/opentofu
-#   tofu init
-#   tofu apply -var="hcloud_token=..." -var="orbit_secret=..." -var="telemetry_endpoint=1.2.3.4:9900"
+#   gcloud auth application-default login
+#   cd infra/opentofu && tofu init
+#   tofu apply \
+#     -var="project_id=your-gcp-project" \
+#     -var="orbit_secret=$(openssl rand -hex 32)" \
+#     -var="release_base_url=https://github.com/<you>/orbit/releases/download/v0.1.0" \
+#     -var="domain=earthram.dev"
 
 terraform {
   required_version = ">= 1.6.0"
   required_providers {
-    hcloud = {
-      source  = "hetznercloud/hcloud"
-      version = "~> 1.48"
+    google = {
+      source  = "hashicorp/google"
+      version = "~> 6.0"
     }
   }
 }
 
-provider "hcloud" {
-  token = var.hcloud_token
+provider "google" {
+  project = var.project_id
+  region  = "us-central1"
 }
 
 locals {
   reflectors = {
-    frankfurt = { location = "fsn1", region_id = 1, port = 9101 }
-    helsinki  = { location = "hel1", region_id = 2, port = 9102 }
-    singapore = { location = "sin",  region_id = 3, port = 9103 }
+    frankfurt = { region = "europe-west3", zone = "europe-west3-a", region_id = 1, port = 9101 }
+    tokyo     = { region = "asia-northeast1", zone = "asia-northeast1-a", region_id = 2, port = 9102 }
+    sydney    = { region = "australia-southeast1", zone = "australia-southeast1-a", region_id = 3, port = 9103 }
   }
 }
 
-resource "hcloud_firewall" "orbit_udp_only" {
-  name = "orbit-reflector-udp-only"
+resource "google_compute_network" "orbit_net" {
+  name                    = "orbit-global-net"
+  auto_create_subnetworks = true
+}
 
-  # Only allow the reflector UDP ports (SSH optional on Day 0, can be toggled off via var.allow_ssh!)
-  rule {
-    direction  = "in"
-    protocol   = "udp"
-    port       = "9101-9103"
-    source_ips = ["0.0.0.0/0", "::/0"]
+resource "google_compute_firewall" "reflector_udp" {
+  name    = "orbit-reflector-udp-only"
+  network = google_compute_network.orbit_net.name
+
+  allow {
+    protocol = "udp"
+    ports    = ["9101-9103"]
   }
 
-  dynamic "rule" {
-    for_each = var.allow_ssh ? [1] : []
-    content {
-      direction  = "in"
-      protocol   = "tcp"
-      port       = "22"
-      source_ips = ["0.0.0.0/0", "::/0"]
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["orbit-reflector"]
+}
+
+resource "google_compute_firewall" "mission_control_public" {
+  name    = "orbit-mission-control-public"
+  network = google_compute_network.orbit_net.name
+
+  allow {
+    protocol = "tcp"
+    ports    = ["80", "443"]
+  }
+  allow {
+    protocol = "udp"
+    ports    = ["9900"]
+  }
+
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["orbit-mission-control"]
+}
+
+resource "google_compute_firewall" "optional_ssh" {
+  count   = var.allow_ssh ? 1 : 0
+  name    = "orbit-break-glass-ssh"
+  network = google_compute_network.orbit_net.name
+
+  allow {
+    protocol = "tcp"
+    ports    = ["22"]
+  }
+
+  source_ranges = ["0.0.0.0/0"]
+  target_tags   = ["orbit-reflector", "orbit-mission-control"]
+}
+
+resource "google_compute_address" "mission_control_ip" {
+  name         = "orbit-mission-control-ip"
+  region       = "us-central1"
+  network_tier = "PREMIUM"
+}
+
+resource "google_compute_instance" "mission_control" {
+  name         = "orbit-mission-control"
+  machine_type = var.mission_control_machine_type
+  zone         = "us-central1-a"
+  tags         = ["orbit-mission-control"]
+
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-12"
+      size  = 20
     }
   }
+
+  network_interface {
+    network = google_compute_network.orbit_net.id
+    access_config {
+      nat_ip       = google_compute_address.mission_control_ip.address
+      network_tier = "PREMIUM"
+    }
+  }
+
+  metadata_startup_script = templatefile("${path.module}/mission-control-startup.sh.tftpl", {
+    domain         = var.domain
+    repo_raw_base  = var.repo_raw_base
+    max_clients    = var.max_viewers
+  })
 }
 
-resource "hcloud_server" "reflector" {
+resource "google_compute_address" "reflector_ip" {
+  for_each     = local.reflectors
+  name         = "orbit-${each.key}-ip"
+  region       = each.value.region
+  network_tier = "PREMIUM"
+}
+
+resource "google_compute_instance" "reflector" {
   for_each     = local.reflectors
   name         = "orbit-${each.key}"
-  server_type  = var.server_type
-  image        = "ubuntu-24.04"
-  location     = each.value.location
-  ssh_keys     = var.ssh_key_names
-  firewall_ids = [hcloud_firewall.orbit_udp_only.id]
+  machine_type = var.reflector_machine_type
+  zone         = each.value.zone
+  tags         = ["orbit-reflector"]
 
-  user_data = templatefile("${path.module}/cloud-init.yaml.tftpl", {
+  boot_disk {
+    initialize_params {
+      image = "debian-cloud/debian-12"
+      size  = 10
+    }
+  }
+
+  network_interface {
+    network = google_compute_network.orbit_net.id
+    access_config {
+      nat_ip       = google_compute_address.reflector_ip[each.key].address
+      network_tier = "PREMIUM"
+    }
+  }
+
+  metadata_startup_script = templatefile("${path.module}/reflector-startup.sh.tftpl", {
     region             = each.key
     region_id          = each.value.region_id
     port               = each.value.port
     orbit_secret       = var.orbit_secret
-    telemetry_endpoint = var.telemetry_endpoint
-    reflector_url      = var.reflector_release_url
+    telemetry_endpoint = "${google_compute_address.mission_control_ip.address}:9900"
+    reflector_url      = "${var.release_base_url}/orbit-reflector"
   })
 }
 
+output "mission_control_ip" {
+  description = "Point your domain's A record here (e.g. Cloudflare orange-cloud proxied)"
+  value       = google_compute_address.mission_control_ip.address
+}
+
+output "mission_control_url" {
+  value = var.domain != "" ? "https://${var.domain}" : "http://${google_compute_address.mission_control_ip.address}"
+}
+
+output "telemetry_endpoint" {
+  description = "Set as ORBIT_TELEMETRY in your local .orbit.env"
+  value       = "${google_compute_address.mission_control_ip.address}:9900"
+}
+
 output "reflector_hops" {
-  description = "Ready-to-use ORBIT_HOPS value for .orbit.env"
+  description = "Set as ORBIT_HOPS in your local .orbit.env"
   value = join(",", [
-    for k, s in hcloud_server.reflector :
-    "${local.reflectors[k].region_id}@${s.ipv4_address}:${local.reflectors[k].port}"
+    "1@${google_compute_address.reflector_ip["frankfurt"].address}:9101",
+    "2@${google_compute_address.reflector_ip["tokyo"].address}:9102",
+    "3@${google_compute_address.reflector_ip["sydney"].address}:9103",
   ])
 }

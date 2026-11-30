@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+curl -fsSL "${reflector_url}" -o /usr/local/bin/orbit-reflector
+chmod +x /usr/local/bin/orbit-reflector
+
+cat >/etc/orbit.env <<EOF
+ORBIT_SECRET=${orbit_secret}
+ORBIT_BIND=0.0.0.0:${port}
+ORBIT_REGION=${region}
+ORBIT_REGION_ID=${region_id}
+ORBIT_TELEMETRY=${telemetry_endpoint}
+EOF
+chmod 600 /etc/orbit.env
+
+cat >/etc/systemd/system/orbit-reflector.service <<EOF
+[Unit]
+Description=ORBIT Eternal Stateless Reflector (${region})
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/orbit.env
+ExecStart=/usr/local/bin/orbit-reflector
+Restart=always
+RestartSec=1
+MemoryMax=16M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now orbit-reflector

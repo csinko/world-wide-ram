@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq curl gnupg ca-certificates debian-keyring debian-archive-keyring apt-transport-https
+
+# Install Node 22 + Caddy (automatic HTTPS + high-concurrency reverse proxy)
+curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
+apt-get update -qq
+apt-get install -y -qq nodejs caddy
+
+mkdir -p /opt/orbit-mission-control
+curl -fsSL "${repo_raw_base}/server.mjs" -o /opt/orbit-mission-control/server.mjs
+curl -fsSL "${repo_raw_base}/index.html" -o /opt/orbit-mission-control/index.html
+
+cat >/etc/systemd/system/orbit-mission-control.service <<EOF
+[Unit]
+Description=ORBIT Public Mission Control Observatory
+After=network-online.target
+
+[Service]
+Environment=ORBIT_HTTP_PORT=8080
+Environment=ORBIT_TEL_PORT=9900
+Environment=ORBIT_MAX_CLIENTS=${max_clients}
+ExecStart=/usr/bin/node /opt/orbit-mission-control/server.mjs
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+SITE_ADDR="${domain}"
+if [ -z "$SITE_ADDR" ]; then
+  SITE_ADDR=":80"
+fi
+
+cat >/etc/caddy/Caddyfile <<EOF
+$SITE_ADDR {
+  reverse_proxy 127.0.0.1:8080 {
+    flush_interval -1
+  }
+}
+EOF
+
+systemctl daemon-reload
+systemctl enable --now orbit-mission-control
+systemctl restart caddy
