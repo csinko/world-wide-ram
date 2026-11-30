@@ -234,6 +234,10 @@ setInterval(() => {
 
 // Public read-only HTTP + SSE server
 const indexHtmlBuf = fs.readFileSync(path.join(__dirname, "index.html"));
+const rfcPath = path.resolve(__dirname, "..", "docs", "RFC-0001.txt");
+const manPath = path.resolve(__dirname, "..", "man", "orbit.1");
+const rfcBuf = fs.existsSync(rfcPath) ? fs.readFileSync(rfcPath) : null;
+const manBuf = fs.existsSync(manPath) ? fs.readFileSync(manPath) : null;
 refreshCachedBuffers();
 
 const server = http.createServer((req, res) => {
@@ -242,6 +246,24 @@ const server = http.createServer((req, res) => {
   if (url === "/healthz" || url === "/readyz") {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("ok\n");
+    return;
+  }
+
+  if ((url === "/RFC-0001.txt" || url === "/docs/RFC-0001.txt") && rfcBuf) {
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=60",
+    });
+    res.end(rfcBuf);
+    return;
+  }
+
+  if ((url === "/orbit.1" || url === "/man/orbit.1") && manBuf) {
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Cache-Control": "public, max-age=60",
+    });
+    res.end(manBuf);
     return;
   }
 

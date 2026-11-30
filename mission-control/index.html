@@ -76,7 +76,9 @@
     [ <a href="#live">Live Orbit</a>
     | <a href="#mem">Memory Directory</a>
     | <a href="#log">Telemetry Log</a>
-    | <a href="#about">How It Works</a> ]
+    | <a href="#about">How It Works</a>
+    | <a href="/RFC-0001.txt">RFC-0001</a>
+    | <a href="/orbit.1">orbit(1)</a> ]
   </p>
 </center>
 
@@ -200,7 +202,7 @@
   <dt><b>Stateless CPU</b></dt>
   <dd>The local ALU executes compiled <tt>.orb</tt> bytecode strictly on stack memory and survives <tt>kill -9</tt> at any instant.</dd>
   <dt><b>Zero-SSH upgrades</b></dt>
-  <dd>Route changes (<tt>hibernate</tt>/<tt>wake</tt>/<tt>reroute</tt>) and Golden Wave OTA updates travel in-band as HMAC-SHA256 signed packets (see <tt>docs/RFC-0001.txt</tt>).</dd>
+  <dd>Route changes (<tt>hibernate</tt>/<tt>wake</tt>/<tt>reroute</tt>) and Golden Wave OTA updates travel in-band as HMAC-SHA256 signed packets (see <a href="/RFC-0001.txt">RFC-0001</a> and <a href="/orbit.1">orbit(1)</a>).</dd>
 </dl>
 
 <hr>
