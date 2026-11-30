@@ -48,6 +48,11 @@ pub enum TokenKind {
     Percent,
     AndAnd,
     OrOr,
+    Amp,
+    Pipe,
+    Caret,
+    Shl,
+    Shr,
     Eof,
 }
 
@@ -178,6 +183,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                 i += 2;
                 TokenKind::OrOr
             }
+            Some(('<', '<')) => {
+                i += 2;
+                TokenKind::Shl
+            }
+            Some(('>', '>')) => {
+                i += 2;
+                TokenKind::Shr
+            }
             _ => {
                 i += 1;
                 match c {
@@ -200,6 +213,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                     '*' => TokenKind::Star,
                     '/' => TokenKind::Slash,
                     '%' => TokenKind::Percent,
+                    '&' => TokenKind::Amp,
+                    '|' => TokenKind::Pipe,
+                    '^' => TokenKind::Caret,
                     other => {
                         return Err(CheckError::new(
                             "E003",

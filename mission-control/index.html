@@ -155,35 +155,39 @@
 <h2 id="mem">2. Memory Directory (Orbiting Ring 0)</h2>
 
 <table class="box" summary="Orbiting memory cells">
-  <tr>
-    <th>ADDRESS</th>
-    <th>LABEL</th>
-    <th>LIVE VALUE</th>
-    <th>LAST SEEN</th>
-    <th>NEXT HOP</th>
-  </tr>
-  <tr>
-    <td><a href="#mem" class="cell-pick" data-key="starDay1" data-addr="0x0001">0x0001</a></td>
-    <td>Day 1 Star</td>
-    <td><tt id="val-starDay1">0</tt></td>
-    <td rowspan="4"><tt id="last-hop">Iowa</tt></td>
-    <td rowspan="4"><tt id="next-hop">Frankfurt</tt></td>
-  </tr>
-  <tr>
-    <td><a href="#mem" class="cell-pick" data-key="stars" data-addr="0x0008">0x0008</a></td>
-    <td>Total Stars</td>
-    <td><tt id="val-stars">0</tt></td>
-  </tr>
-  <tr>
-    <td><a href="#mem" class="cell-pick" data-key="eccHeals" data-addr="0x0010">0x0010</a></td>
-    <td>Reed-Solomon Heals</td>
-    <td><tt id="val-eccHeals">0</tt></td>
-  </tr>
-  <tr>
-    <td><a href="#mem" class="cell-pick" data-key="killsSurvived" data-addr="0x0018">0x0018</a></td>
-    <td>CPU kill -9s Survived</td>
-    <td><tt id="val-killsSurvived">0</tt></td>
-  </tr>
+  <thead>
+    <tr>
+      <th>ADDRESS</th>
+      <th>LABEL</th>
+      <th>LIVE VALUE</th>
+      <th>LAST SEEN</th>
+      <th>NEXT HOP</th>
+    </tr>
+  </thead>
+  <tbody id="mem-tbody">
+    <tr>
+      <td><a href="#mem" class="cell-pick" data-day="1" data-addr="0x0001">0x0001</a></td>
+      <td>Day 1 Star</td>
+      <td><tt id="val-day1">0</tt></td>
+      <td id="hop-last-cell" rowspan="4"><tt id="last-hop">Iowa</tt></td>
+      <td id="hop-next-cell" rowspan="4"><tt id="next-hop">Frankfurt</tt></td>
+    </tr>
+    <tr>
+      <td><a href="#mem" class="cell-pick" data-key="stars" data-addr="0x0020">0x0020</a></td>
+      <td>Total Stars</td>
+      <td><tt id="val-stars">0</tt></td>
+    </tr>
+    <tr>
+      <td><a href="#mem" class="cell-pick" data-key="eccHeals" data-addr="0x0028">0x0028</a></td>
+      <td>Reed-Solomon Heals</td>
+      <td><tt id="val-eccHeals">0</tt></td>
+    </tr>
+    <tr>
+      <td><a href="#mem" class="cell-pick" data-key="killsSurvived" data-addr="0x0030">0x0030</a></td>
+      <td>CPU kill -9s Survived</td>
+      <td><tt id="val-killsSurvived">0</tt></td>
+    </tr>
+  </tbody>
 </table>
 
 <h2 id="log">3. Passive Telemetry Log</h2>
@@ -196,7 +200,7 @@
   <dt><b>Stateless CPU</b></dt>
   <dd>The local ALU executes compiled <tt>.orb</tt> bytecode strictly on stack memory and survives <tt>kill -9</tt> at any instant.</dd>
   <dt><b>Zero-SSH upgrades</b></dt>
-  <dd>Route changes (<tt>hibernate</tt>/<tt>wake</tt>/<tt>reroute</tt>) and Golden Wave OTA updates travel in-band as HMAC-SHA256 signed packets.</dd>
+  <dd>Route changes (<tt>hibernate</tt>/<tt>wake</tt>/<tt>reroute</tt>) and Golden Wave OTA updates travel in-band as HMAC-SHA256 signed packets (see <tt>docs/RFC-0001.txt</tt>).</dd>
 </dl>
 
 <hr>
@@ -217,17 +221,75 @@
   var statusLine = document.getElementById("status-line");
   var places = ["Iowa", "Frankfurt", "Tokyo", "Sydney", "Iowa"];
 
-  var state = { alive: false, lap: 0, rttMs: 0, starDay1: 0, stars: 0, eccHeals: 0, killsSurvived: 0 };
+  var state = { alive: false, lap: 0, rttMs: 0, starDay1: 0, stars: 0, starMask: 0, starsArr: [], eccHeals: 0, killsSurvived: 0 };
   var selectedAddr = "0x0001";
-  var selectedKey = "starDay1";
+  var selectedKey = "day:1";
   var slowMode = false;
   var liveHop = 0;
   var liveHopAt = performance.now();
+  var renderedMask = -1;
+
+  function selectedValue() {
+    if (selectedKey.indexOf("day:") === 0) {
+      var d = parseInt(selectedKey.slice(4), 10) - 1;
+      if (state.starsArr && state.starsArr.length > d) return state.starsArr[d] || 0;
+      return d === 0 ? (state.starDay1 || 0) : 0;
+    }
+    return state[selectedKey] || 0;
+  }
+
+  function renderDirectoryRows(st) {
+    var mask = (st.starMask || 0) | 1; // Always show Day 1 plus any other committed days 2..25
+    if (mask === renderedMask) {
+      for (var d = 1; d <= 25; d++) {
+        if ((mask & (1 << (d - 1))) !== 0) {
+          var el = document.getElementById("val-day" + d);
+          if (el) {
+            var v = (st.starsArr && st.starsArr.length >= d) ? st.starsArr[d - 1] : (d === 1 ? st.starDay1 : 0);
+            el.textContent = v || 0;
+          }
+        }
+      }
+      document.getElementById("val-stars").textContent = st.stars || 0;
+      document.getElementById("val-eccHeals").textContent = st.eccHeals || 0;
+      document.getElementById("val-killsSurvived").textContent = st.killsSurvived || 0;
+      return;
+    }
+    renderedMask = mask;
+
+    var rows = [];
+    for (var day = 1; day <= 25; day++) {
+      if ((mask & (1 << (day - 1))) !== 0) {
+        var hex = "0x" + ("0000" + day.toString(16).toUpperCase()).slice(-4);
+        var val = (st.starsArr && st.starsArr.length >= day) ? st.starsArr[day - 1] : (day === 1 ? st.starDay1 : 0);
+        rows.push({ addr: hex, key: "day:" + day, label: "Day " + day + " Star", id: "val-day" + day, val: val || 0 });
+      }
+    }
+    rows.push({ addr: "0x0020", key: "stars", label: "Total Stars", id: "val-stars", val: st.stars || 0 });
+    rows.push({ addr: "0x0028", key: "eccHeals", label: "Reed-Solomon Heals", id: "val-eccHeals", val: st.eccHeals || 0 });
+    rows.push({ addr: "0x0030", key: "killsSurvived", label: "CPU kill -9s Survived", id: "val-killsSurvived", val: st.killsSurvived || 0 });
+
+    var curLast = document.getElementById("last-hop") ? document.getElementById("last-hop").textContent : "Iowa";
+    var curNext = document.getElementById("next-hop") ? document.getElementById("next-hop").textContent : "Frankfurt";
+    var html = "";
+    for (var r = 0; r < rows.length; r++) {
+      html += "<tr><td><a href=\"#mem\" class=\"cell-pick\" data-key=\"" + rows[r].key + "\" data-addr=\"" + rows[r].addr + "\">" + rows[r].addr + "</a></td>";
+      html += "<td>" + rows[r].label + "</td><td><tt id=\"" + rows[r].id + "\">" + rows[r].val + "</tt></td>";
+      if (r === 0) {
+        html += "<td rowspan=\"" + rows.length + "\"><tt id=\"last-hop\">" + curLast + "</tt></td>";
+        html += "<td rowspan=\"" + rows.length + "\"><tt id=\"next-hop\">" + curNext + "</tt></td>";
+      }
+      html += "</tr>";
+    }
+    document.getElementById("mem-tbody").innerHTML = html;
+  }
 
   function setHopText(idx) {
     var i = idx % 4;
-    document.getElementById("last-hop").textContent = places[i];
-    document.getElementById("next-hop").textContent = places[i + 1];
+    var lh = document.getElementById("last-hop");
+    var nh = document.getElementById("next-hop");
+    if (lh) lh.textContent = places[i];
+    if (nh) nh.textContent = places[i + 1];
   }
 
   function movePkt(pt) {
@@ -238,7 +300,7 @@
   function renderState(st) {
     state = st;
     var mode = !st.alive ? "FLATLINE / WAITING" : (st.orbitMode === "hibernating" ? "HIBERNATING (CLOUD)" : "ALIVE");
-    document.getElementById("mast").textContent = mode + " · " + (st.viewers || 0) + " viewers";
+    document.getElementById("mast").textContent = mode + " | " + (st.viewers || 0) + " viewers";
     document.getElementById("st-alive").textContent = mode;
     document.getElementById("st-rtt").textContent = st.rttMs ? (st.rttMs + " ms") : "-- ms";
     document.getElementById("st-duty").textContent = Number(st.photonDutyPct || 0).toFixed(2) + "%";
@@ -246,10 +308,7 @@
     document.getElementById("st-kills").textContent = st.killsSurvived || 0;
     document.getElementById("st-viewers").textContent = st.viewers || 0;
 
-    document.getElementById("val-starDay1").textContent = st.starDay1 || 0;
-    document.getElementById("val-stars").textContent = st.stars || 0;
-    document.getElementById("val-eccHeals").textContent = st.eccHeals || 0;
-    document.getElementById("val-killsSurvived").textContent = st.killsSurvived || 0;
+    renderDirectoryRows(st);
 
     var lapStr = String(st.lap || 0);
     while (lapStr.length < 7) lapStr = "0" + lapStr;
@@ -272,21 +331,20 @@
 
     if (!slowMode) {
       statusLine.textContent = st.alive
-        ? ("Inspecting " + selectedAddr + " = " + (st[selectedKey] || 0) + " (lap #" + st.lap + ", " + st.rttMs + " ms RTT)")
+        ? ("Inspecting " + selectedAddr + " = " + selectedValue() + " (lap #" + st.lap + ", " + st.rttMs + " ms RTT)")
         : "Waiting for live planetary heartbeat...";
     }
   }
 
-  var links = document.querySelectorAll(".cell-pick");
-  for (var k = 0; k < links.length; k++) {
-    links[k].addEventListener("click", function (e) {
-      e.preventDefault();
-      if (slowMode) return;
-      selectedAddr = this.getAttribute("data-addr");
-      selectedKey = this.getAttribute("data-key");
-      statusLine.textContent = "Selected " + selectedAddr + " = " + (state[selectedKey] || 0) + ". Press Follow to trace one lap.";
-    });
-  }
+  document.getElementById("mem-tbody").addEventListener("click", function (e) {
+    var target = e.target;
+    if (!target || !target.classList || !target.classList.contains("cell-pick")) return;
+    e.preventDefault();
+    if (slowMode) return;
+    selectedAddr = target.getAttribute("data-addr");
+    selectedKey = target.getAttribute("data-key");
+    statusLine.textContent = "Selected " + selectedAddr + " = " + selectedValue() + ". Press Follow to trace one lap.";
+  });
 
   btn.addEventListener("click", function () {
     if (slowMode) return;
@@ -307,7 +365,7 @@
         slowMode = false;
         btn.disabled = false;
         setHopText(0);
-        statusLine.textContent = "Read complete: " + selectedAddr + " -> " + (state[selectedKey] || 0) + " (real RTT: " + (state.rttMs || "--") + " ms)";
+        statusLine.textContent = "Read complete: " + selectedAddr + " -> " + selectedValue() + " (real RTT: " + (state.rttMs || "--") + " ms)";
       }
     }
     requestAnimationFrame(stepSlow);

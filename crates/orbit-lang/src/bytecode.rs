@@ -37,6 +37,11 @@ pub enum Op {
     SortChunk = 32,
     SwapPkt = 33,
     Halt = 34,
+    BitAnd = 35,
+    BitOr = 36,
+    BitXor = 37,
+    Shl = 38,
+    Shr = 39,
 }
 
 /// Compiled `.orbc` image: initial 16-byte `@reg` header followed by bytecode.

@@ -118,6 +118,11 @@ impl<'a> Emitter<'a> {
                     BinOp::Ge => Op::Ge,
                     BinOp::And => Op::And,
                     BinOp::Or => Op::Or,
+                    BinOp::BitAnd => Op::BitAnd,
+                    BinOp::BitOr => Op::BitOr,
+                    BinOp::BitXor => Op::BitXor,
+                    BinOp::Shl => Op::Shl,
+                    BinOp::Shr => Op::Shr,
                 };
                 self.emit_op(byte_op);
             }

@@ -47,8 +47,10 @@ const state = {
   killsSurvived: 0,
   dropsSeen: 0,
   stars: 0,
+  starMask: 0,
   activeDay: 0,
   starDay1: 0,
+  starsArr: new Array(25).fill(0),
   regHex: "00000000000000000000000000000000",
   viewers: 0,
   nodeVersions: { 0: 1, 1: 1, 2: 1, 3: 1 },
@@ -101,8 +103,16 @@ function handleTelemetryEvent(ev) {
       state.eccHeals = Math.max(state.eccHeals, ev.ecc_heals);
       state.killsSurvived = Math.max(state.killsSurvived, ev.kills_survived);
       state.stars = Math.max(state.stars, ev.stars);
+      state.starMask = state.starMask | (ev.star_mask || 0);
       state.activeDay = Math.max(state.activeDay, ev.active_day);
       if (ev.star_day1) state.starDay1 = ev.star_day1;
+      if (Array.isArray(ev.stars_arr) && ev.stars_arr.length === 25) {
+        for (let i = 0; i < 25; i++) {
+          if ((state.starMask & (1 << i)) !== 0 && ev.stars_arr[i] !== 0) {
+            state.starsArr[i] = ev.stars_arr[i];
+          }
+        }
+      }
       if (ev.healed_this_lap > 0) {
         pushLog(`Reed-Solomon healed ${ev.healed_this_lap} dropped shard(s) on lap #${ev.lap}`, "heal");
       }

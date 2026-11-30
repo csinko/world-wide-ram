@@ -1,0 +1,120 @@
+.TH ORBIT 1 "December 2026" "ORBIT 0.1" "World Wide RAM Manual"
+.SH NAME
+orbit \- compiler and operator utility for the World Wide RAM planetary delay-line computer
+.SH SYNOPSIS
+.B orbit
+.I command
+.RI [ arguments ]
+.SH DESCRIPTION
+.B orbit
+compiles
+.I .orb
+programs for the stateless ORBIT virtual machine, ignites and controls
+the Ring 0 transoceanic heartbeat, injects daily puzzle workspaces into
+circulating Reed-Solomon UDP stripes, and performs authenticated in-band
+route changes and rolling updates without SSH.
+.PP
+All network commands read default parameters from
+.I .orbit.env
+in the current working directory and from
+.B ORBIT_*
+environment variables before falling back to local Digital Twin defaults.
+.SH COMMANDS
+.TP
+.B check \fIfile.orb\fR
+Lex, parse, and verify physical memory bounds and statelessness rules
+without emitting bytecode. Prints the per-tier allocation report.
+.TP
+.B compile \fIfile.orb\fR \fR[\fB\-o\fR \fIout.orbc\fR]
+Compile a checked
+.I .orb
+source file into a compact single-packet bytecode image.
+.TP
+.B run \fIfile.orb\fR \fB\-\-input\fR \fIfile.txt\fR \fR[\fB\-\-format\fR \fIints|ascii\fR]
+Execute a compiled
+.I .orb
+program locally through the exact multi-chunk stateless VM engine for
+rapid offline testing prior to ocean injection.
+.TP
+.B ignite \fR[\fB\-\-home\fR \fIip:port\fR] [\fB\-\-hops\fR \fIspec\fR]
+Launch the dual-chamber 4+2 Reed-Solomon Ring 0 heartbeat across the
+configured itinerary.
+.TP
+.B inject \fIfile.orb\fR \fB\-\-input\fR \fIfile.txt\fR \fR[\fB\-\-format\fR \fIints|ascii\fR] [\fB\-\-ring\fR \fIid\fR]
+Compile
+.I file.orb
+and splice its bytecode and input chunks into an active workspace ring
+(default Ring 1) without disturbing Ring 0.
+.TP
+.B hibernate \fR[\fB\-\-via\fR \fIip:port\fR] [\fB\-\-secret\fR \fIkey\fR]
+Send a signed outbound route splice removing region 0 (Home) from Ring 0
+so all six fresh Reed-Solomon shards enter pure cloud orbit.
+.TP
+.B wake \fR[\fB\-\-via\fR \fIip:port\fR] [\fB\-\-home\fR \fIip:port\fR] [\fB\-\-secret\fR \fIkey\fR]
+Send a signed inbound route splice to a cloud reflector to rejoin Home
+into the circulating Ring 0 heartbeat mid-flight.
+.TP
+.B reroute \fB\-\-hops\fR \fIspec\fR \fR[\fB\-\-via\fR \fIip:port\fR] [\fB\-\-ring\fR \fIid\fR]
+Rewrite the active continent itinerary mid-flight without interrupting
+circulation. Each hop may be written as
+.I region_id@ip:port
+or
+.IR ip:port .
+.TP
+.B abort \fR[\fB\-\-ring\fR \fIid\fR] [\fB\-\-via\fR \fIip:port\fR]
+Drain a workspace ring (Ring >= 1). Refuses to abort Ring 0.
+.TP
+.B deploy-wave \fIversion\fR \fR[\fB\-\-secret\fR \fIkey\fR]
+Launch an HMAC-SHA256 authenticated Golden Wave OTA packet around all
+reflectors. Reflectors flip slots live and arm a 2-second rollback
+watchdog.
+.TP
+.B status \fR[\fB\-\-host\fR \fIip:port\fR]
+Query the read-only Mission Control HTTP endpoint and print a summary of
+heartbeat state, round-trip time, photon duty cycle, Reed-Solomon heals,
+survived SIGKILLs, and committed stars.
+.SH MEMORY TIERS
+.TP
+.B @reg
+16-byte in-packet L1 register header carried across orbital stripes.
+.TP
+.B @regional
+48 KB regional delay-line tier (~25 ms RTT).
+.TP
+.B @ocean
+2,048 KB transoceanic delay-line tier (~350 ms RTT).
+.SH ENVIRONMENT
+.TP
+.B ORBIT_HOME
+Local ALU UDP address (default: 127.0.0.1:9000).
+.TP
+.B ORBIT_HOPS
+Comma-separated reflector itinerary (e.g. 1@ip:9101,2@ip:9102,3@ip:9103).
+.TP
+.B ORBIT_VIA
+Default cloud reflector address for wake and abort commands.
+.TP
+.B ORBIT_SECRET
+Shared HMAC-SHA256 secret authenticating Control and OtaWave packets.
+.TP
+.B ORBIT_CONTROL_HOST
+Mission Control HTTP host for
+.B orbit status
+(default: 127.0.0.1:8080).
+.SH EXIT STATUS
+Exits 0 on success and non-zero on compilation, physics check, or I/O error.
+.SH DIAGNOSTICS
+.TP
+.B E009
+Unannotated top-level variable rejected; local RAM does not survive SIGKILL.
+.TP
+.B E042
+@reg allocation exceeds the 16-byte L1 header limit.
+.TP
+.B E043
+Ring allocation attempted in @reg; use @regional or @ocean.
+.SH BUGS
+If all circulating copies of Ring 0 are lost simultaneously, state
+cannot be recovered. This is by design.
+.SH SEE ALSO
+.I docs/RFC-0001.txt

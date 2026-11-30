@@ -1,0 +1,230 @@
+Network Working Group                                           C. Sinko
+Request for Comments: 0001                        World Wide RAM Project
+Category: Experimental                                     December 2026
+
+
+           ORBIT: Planetary Delay-Line Memory and Execution
+                   Over Transoceanic UDP Reflectors
+
+Status of this Memo
+
+   This memo defines an Experimental Protocol for the Internet
+   community.  It does not specify an Internet standard of any kind.
+   Discussion and suggestions for improvement are requested.
+   Distribution of this memo is unlimited.
+
+Abstract
+
+   This document specifies ORBIT, a source-routed, erasure-coded UDP
+   transport and bytecode execution model that stores all program state
+   in transit across transoceanic fiber-optic links rather than in local
+   random-access memory or non-volatile storage.  A stateless local
+   arithmetic-logic unit (ALU) transforms arriving stripes in place and
+   re-emits them around an intercontinental itinerary.  If circulation
+   ceases, all stored state is lost.
+
+Table of Contents
+
+   1.  Introduction .................................................  1
+   2.  Physical Memory Hierarchy ....................................  2
+   3.  Packet Format ................................................  3
+   4.  Reed-Solomon Erasure Striping ................................  5
+   5.  Dual-Chamber Heartbeat (Ring 0) ..............................  6
+   6.  Workspace Execution (Rings 1..65535) .........................  6
+   7.  In-Band Control and Rolling Deployment .......................  7
+   8.  Security Considerations ......................................  8
+   9.  References ...................................................  8
+
+1.  Introduction
+
+   Early electronic computers such as EDSAC (1949) stored working memory
+   as acoustic pulses circulating through mercury delay lines.  Because
+   the propagation speed of light in glass fiber is finite (~200,000
+   km/s), a closed intercontinental UDP ring exhibits a non-trivial
+   bandwidth-delay product (BDP):
+
+      Capacity (bytes) = (Bandwidth_bps / 8) * RTT_seconds
+
+   Across a four-continent circuit (Iowa -> Frankfurt -> Tokyo -> Sydney
+   -> Iowa, RTT ~320-400 ms), a 20-50 Mbps packet stream holds between
+   0.7 and 2.0 megabytes of usable state after erasure-coding overhead.
+
+   ORBIT exploits this physical delay line as primary memory.  The local
+   CPU (`orbit-alu`) retains zero persistent state across packet
+   arrivals; terminating the local process with SIGKILL (`kill -9`)
+   at any instant drops at most a single transient shard, which the
+   erasure decoder reconstructs on the next arrival.
+
+2.  Physical Memory Hierarchy
+
+   The ORBIT compiler (`orbit-lang`) enforces three physical memory
+   tiers at compile time:
+
+      Tier       Nominal RTT   Capacity Budget   Physical Medium
+      ---------  -----------   ---------------   -----------------------
+      @reg       in-packet     16 bytes          Inline stripe header
+      @regional  ~25 ms        48 KB             Regional fiber loop
+      @ocean     ~350 ms       2,048 KB          Transoceanic fiber ring
+
+   Declarations lacking a tier annotation are rejected by the compiler
+   (error E009), as local RAM is not preserved across process restarts.
+   Allocations exceeding a tier's physical budget fail compilation
+   (errors E042 through E045).
+
+3.  Packet Format
+
+   Every ORBIT datagram consists of a fixed 112-byte big-endian header
+   followed by a payload of 0 to 1,024 bytes (maximum wire length 1,136
+   bytes, safely below standard 1,280-byte and 1,500-byte MTUs to avoid
+   IP fragmentation):
+
+    0                   1                   2                   3
+    0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1 2 3 4 5 6 7 8 9 0 1
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                    Magic ("ORB0", 4 bytes)                    |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   | Version (1)   |  PacketKind   |  MemoryTier   |   RouteDir    |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |           RingId              |          PayloadLen           |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                        Lap (high 32)                          |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                        Lap (low 32)                           |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                           StripeId                            |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |   ShardIdx    |  DataShards   | ParityShards  |   HopCount    |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |    HopIdx     |             Reserved (3 bytes)                |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                         TotalDwellUs                          |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                    LapStartMs (high 32)                       |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                    LapStartMs (low 32)                        |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                                                               |
+   +                  RouteHop Itinerary (8 x 8 B)                 +
+   |                     (bytes 44 through 107)                    |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                       IEEE CRC-32                             |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+   |                      Payload (0..1024 B)                      |
+   +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
+
+   3.1.  PacketKind Values
+
+      0 = Heartbeat      (Ring 0 permanent archive data shard)
+      1 = DataShard      (Ring >= 1 workspace data shard)
+      2 = ParityShard    (Reed-Solomon parity shard)
+      3 = ProgramInject  (Reserved)
+      4 = OtaWave        (Authenticated Golden Wave OTA packet)
+      5 = Control        (Authenticated SpliceRoute or AbortRing)
+
+   3.2.  RouteHop Entry (8 bytes)
+
+      Bytes 0..3 : IPv4 address (network byte order)
+      Bytes 4..5 : UDP port (big-endian u16)
+      Byte  6    : Region identifier (0 = Home, 1..7 = Reflectors)
+      Byte  7    : Reflector OTA version stamped during transit
+
+   3.3.  Source Routing and Dwell Accounting
+
+      Each stateless reflector (`orbit-reflector`) validates the CRC-32,
+      adds its measured local processing time in microseconds to
+      TotalDwellUs, stamps its active OTA version into hops[HopIdx],
+      advances HopIdx modulo HopCount, recomputes CRC-32, and transmits
+      immediately.  No puzzle data is buffered on reflectors.
+
+      Photon Duty Cycle is defined per completed lap as:
+
+         duty_pct = ((RTT_us - TotalDwellUs) / RTT_us) * 100
+
+4.  Reed-Solomon Erasure Striping
+
+   Because no local backup copy exists, an uncoded UDP drop would
+   permanently destroy memory.  ORBIT protects each 2,048-byte stripe
+   with systematic (k = 4, m = 2) Reed-Solomon coding over GF(2^8)
+   using primitive polynomial x^8 + x^4 + x^3 + x^2 + 1 (0x11D).
+
+   Data rows 0..k-1 use the identity matrix; parity rows k..k+m-1 use
+   the Cauchy matrix entry:
+
+      M[row, col] = inv(row XOR col)   in GF(2^8)
+
+   Every k x k submatrix of a Cauchy matrix over GF(2^8) is invertible.
+   Odd-indexed shards traverse the itinerary in reverse direction
+   (RouteDir = 1, Westbound) while even-indexed shards traverse forward
+   (RouteDir = 0, Eastbound), surviving both random loss and single-link
+   disruptions.  Any 4 of the 6 shards reconstruct the full stripe via
+   Gauss-Jordan elimination.
+
+5.  Dual-Chamber Heartbeat (Ring 0)
+
+   Ring 0 carries a 236-byte HeartbeatPayload holding the birth epoch,
+   cumulative lap count, cumulative Reed-Solomon heals, survived SIGKILL
+   count, and all 25 signed 64-bit Advent of Code answers.
+
+   At ignition, two identical Ring 0 stripes (StripeId 0 and 1) are
+   launched 150 ms apart ("dual-chamber heartbeat").  If a local SIGKILL
+   coincides with the exact arrival millisecond of one chamber, the
+   opposite chamber remains in flight across the ocean and preserves
+   continuity.
+
+6.  Workspace Execution (Rings 1..65535)
+
+   Daily programs compile to stack-machine bytecode (`.orbc`, <= 960
+   bytes) packed alongside the 16-byte `@reg` header and up to 160
+   signed 64-bit input elements inside each 2,048-byte workspace stripe.
+
+   For multi-chunk workloads (total_chunks > 1), chunks execute in
+   ascending chunk order per orbital lap, carrying the 16-byte `@reg`
+   state forward from chunk i to chunk i+1 and committing completed
+   stars into Ring 0 without persisting puzzle state locally.
+
+7.  In-Band Control and Rolling Deployment
+
+   Reflectors require no SSH access after initial provisioning.  Two
+   authenticated in-band control mechanisms govern live operations:
+
+   7.1.  Live Route Splicing (PacketKind = 5)
+
+      ControlAction = 1 (SpliceRoute) rewrites the itinerary of a target
+      ring mid-flight:
+        - Hibernation: outbound splice at Home removes region 0 so all
+          6 fresh shards enter a pure cloud orbit.
+        - Wake: inbound splice armed at a cloud reflector re-inserts
+          region 0 on the next passing lap.
+        - Reroute: adds or removes reflectors without halting Ring 0.
+
+      ControlAction = 2 (AbortRing) drains a workspace ring (Ring >= 1)
+      without disturbing Ring 0.
+
+   7.2.  Golden Wave OTA (PacketKind = 4)
+
+      An authenticated OtaWave packet circulates through all reflectors
+      in one lap (~350 ms).  Each reflector atomically flips its active
+      version slot, sets bit (1 << RegionId) in AppliedMask, and arms a
+      2-second watchdog that rolls back automatically unless at least 3
+      subsequent healthy packets pass.
+
+8.  Security Considerations
+
+   All Control and OtaWave payloads carry an HMAC-SHA256 tag (RFC 2104)
+   over their immutable fields together with a strictly monotonic 64-bit
+   nonce.  Datagrams failing constant-time verification or bearing a
+   stale nonce are discarded silently prior to state modification.
+
+   The public Mission Control server consumes a strictly one-way,
+   read-only UDP telemetry mirror and cannot inject packets into any
+   active ring.
+
+9.  References
+
+   [FIPS180-4]  NIST, "Secure Hash Standard (SHS)", FIPS PUB 180-4.
+   [RFC2104]    Krawczyk, H., Bellare, M., and R. Canetti, "HMAC:
+                Keyed-Hashing for Message Authentication", RFC 2104,
+                February 1997.
+   [RFC4231]    Nystrom, M., "Identifiers and Test Vectors for
+                HMAC-SHA-224, HMAC-SHA-256, HMAC-SHA-384, and
+                HMAC-SHA-512", RFC 4231, December 2005.

@@ -84,12 +84,21 @@ impl TransientStripe {
     }
 }
 
+/// Transient per-lap register carryover for ordered multi-chunk sweeps (`chunk 0 -> N-1`).
+struct ChunkCarry {
+    ring_id: u16,
+    expected_chunk: u16,
+    regs: [u8; 16],
+    expires_at: Instant,
+}
+
 /// Strictly transient runtime coordination state (never stores AoC memory across kills).
 struct AluRuntime {
     slots: [TransientStripe; TRANSIENT_SLOTS],
     kill_notice_pending: u32,
     transient_star_handoff: Option<(u8, i64, Instant)>,
     last_confirmed_star_mask: u32,
+    chunk_carry: Option<ChunkCarry>,
     pending_route_splice: Option<(u16, u8, [RouteHop; MAX_HOPS], Instant)>,
     last_ctrl_nonce: u64,
 }
@@ -101,6 +110,7 @@ impl Default for AluRuntime {
             kill_notice_pending: 1,
             transient_star_handoff: None,
             last_confirmed_star_mask: 0,
+            chunk_carry: None,
             pending_route_splice: None,
             last_ctrl_nonce: 0,
         }
@@ -117,6 +127,11 @@ impl AluRuntime {
         if let Some((_, _, exp)) = self.transient_star_handoff {
             if now >= exp {
                 self.transient_star_handoff = None;
+            }
+        }
+        if let Some(ref cc) = self.chunk_carry {
+            if now >= cc.expires_at {
+                self.chunk_carry = None;
             }
         }
         if let Some((_, _, _, exp)) = self.pending_route_splice {
@@ -410,11 +425,12 @@ fn process_heartbeat_stripe(
 
     retransmit_rs_stripe(sock, &out_tmpl, stripe_buf, k, m, now, tx_buf);
 
+    let stars_json = format_stars_json(&hb.stars);
     emit_telemetry(
         sock,
         cfg.tel_addr,
         &format!(
-            r#"{{"event":"heartbeat","lap":{},"rtt_ms":{},"dwell_us":{},"photon_duty_pct":{:.4},"ecc_heals":{},"healed_this_lap":{},"kills_survived":{},"stars":{},"active_day":{},"star_day1":{},"born_ms":{},"ts":{}}}"#,
+            r#"{{"event":"heartbeat","lap":{},"rtt_ms":{},"dwell_us":{},"photon_duty_pct":{:.4},"ecc_heals":{},"healed_this_lap":{},"kills_survived":{},"stars":{},"star_mask":{},"active_day":{},"star_day1":{},"stars_arr":{stars_json},"born_ms":{},"ts":{}}}"#,
             hb.total_laps,
             rtt_ms,
             total_dwell,
@@ -423,6 +439,7 @@ fn process_heartbeat_stripe(
             healed,
             hb.total_alu_kills_survived,
             hb.star_mask.count_ones(),
+            hb.star_mask,
             hb.active_day,
             hb.stars[0],
             hb.born_epoch_ms,
@@ -443,14 +460,76 @@ fn process_workspace_stripe(
     healed: usize,
     tx_buf: &mut [u8; 2048],
 ) {
-    let Some(step) = execute_workspace_stripe(stripe_buf) else {
-        return;
-    };
-
-    let now = now_ms();
+    let chunk_idx = u16::from_be_bytes([stripe_buf[0], stripe_buf[1]]);
+    let total_chunks = u16::from_be_bytes([stripe_buf[2], stripe_buf[3]]);
     let flags = u16::from_be_bytes([stripe_buf[8], stripe_buf[9]]);
     let pending_day = stripe_buf[10];
     let pending_val = i64::from_be_bytes(stripe_buf[11..19].try_into().unwrap());
+    let now = now_ms();
+
+    // If this chunk is already carrying a committed star awaiting Ring 0 confirmation,
+    // either complete the handoff or drain cleanly once Ring 0 has confirmed it.
+    if (flags & 2) != 0 && (1..=25).contains(&pending_day) {
+        let confirmed = (rt.last_confirmed_star_mask & (1u32 << (pending_day - 1))) != 0;
+        if !confirmed {
+            rt.transient_star_handoff = Some((
+                pending_day,
+                pending_val,
+                Instant::now() + Duration::from_millis(800),
+            ));
+            retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
+        }
+        return;
+    }
+
+    // Ordered multi-chunk carryover: chunk 0 begins (or continues from the prior lap's end)
+    // and passes the 16-byte @reg state sequentially through chunks 1..total_chunks-1.
+    // Out-of-order arrivals (e.g. right after a SIGKILL) pass through untouched until chunk 0
+    // cleanly restarts the sweep on the next lap.
+    let carry_regs = if total_chunks > 1 {
+        if chunk_idx == 0 {
+            match rt.chunk_carry {
+                Some(ref cc) if cc.ring_id == tmpl.ring_id && cc.expected_chunk == 0 => {
+                    Some(cc.regs)
+                }
+                _ => None, // Use chunk 0's own inline @reg header
+            }
+        } else {
+            match rt.chunk_carry {
+                Some(ref cc) if cc.ring_id == tmpl.ring_id && cc.expected_chunk == chunk_idx => {
+                    Some(cc.regs)
+                }
+                _ => {
+                    // Drain cleanly if Ring 0 already received the finished star; otherwise pass through.
+                    let active_done = stripe_buf[19] >= 254;
+                    if !active_done {
+                        retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
+                    }
+                    return;
+                }
+            }
+        }
+    } else {
+        None
+    };
+
+    let Some(step) = execute_workspace_stripe(stripe_buf, carry_regs.as_ref()) else {
+        return;
+    };
+
+    if total_chunks > 1 {
+        let next_expected = if chunk_idx + 1 < total_chunks {
+            chunk_idx + 1
+        } else {
+            0
+        };
+        rt.chunk_carry = Some(ChunkCarry {
+            ring_id: tmpl.ring_id,
+            expected_chunk: next_expected,
+            regs: step.regs,
+            expires_at: Instant::now() + Duration::from_millis(1200),
+        });
+    }
 
     if let Some((day, val)) = step.outcome.committed_star {
         rt.transient_star_handoff = Some((day, val, Instant::now() + Duration::from_millis(800)));
@@ -467,18 +546,7 @@ fn process_workspace_stripe(
                 hex16(&step.regs)
             ),
         );
-        // Keep Ring 1 orbiting until Ring 0 confirms the star bit, preserving kill -9 safety.
         retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
-    } else if (flags & 2) != 0 && (1..=25).contains(&pending_day) {
-        let confirmed = (rt.last_confirmed_star_mask & (1u32 << (pending_day - 1))) != 0;
-        if !confirmed {
-            rt.transient_star_handoff = Some((
-                pending_day,
-                pending_val,
-                Instant::now() + Duration::from_millis(800),
-            ));
-            retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
-        }
     } else {
         emit_telemetry(
             sock,
@@ -592,6 +660,19 @@ fn emit_telemetry(sock: &UdpSocket, tel_addr: Option<SocketAddrV4>, json: &str) 
     if let Some(addr) = tel_addr {
         let _ = sock.send_to(json.as_bytes(), addr);
     }
+}
+
+fn format_stars_json(stars: &[i64; 25]) -> String {
+    let mut out = String::with_capacity(96);
+    out.push('[');
+    for (i, val) in stars.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(&mut out, "{val}");
+    }
+    out.push(']');
+    out
 }
 
 fn hex16(bytes: &[u8; 16]) -> String {

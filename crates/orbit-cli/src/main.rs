@@ -10,7 +10,7 @@ use orbit_proto::{
     DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_HEARTBEAT,
     RING_WORKSPACE_BASE,
 };
-use orbit_vm::{pack_workspace_stripe, WORKSPACE_HDR_LEN};
+use orbit_vm::{execute_chunk, pack_workspace_stripe, WORKSPACE_HDR_LEN};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -32,6 +32,7 @@ fn main() {
     match args[1].as_str() {
         "check" => cmd_check(&args[2..]),
         "compile" => cmd_compile(&args[2..]),
+        "run" => cmd_run(&args[2..]),
         "ignite" => cmd_ignite(&args[2..], &dotenv),
         "inject" => cmd_inject(&args[2..], &dotenv),
         "deploy-wave" => cmd_deploy_wave(&args[2..], &dotenv),
@@ -48,18 +49,18 @@ fn main() {
 }
 
 fn print_usage() {
-    eprintln!("ORBIT v0.1 — Zero-RAM Planetary Delay-Line Computer");
-    eprintln!("Usage:");
-    eprintln!("  orbit check <file.orb>");
-    eprintln!("  orbit compile <file.orb> [-o out.orbc]");
-    eprintln!("  orbit ignite [--home IP:PORT] [--hops id@ip:port,...]");
-    eprintln!("  orbit inject <file.orb> --input <file.txt> [--format ints|ascii] [--ring 1]");
-    eprintln!("  orbit deploy-wave <version> [--secret ...]");
-    eprintln!("  orbit hibernate [--via IP:PORT] [--secret ...]");
-    eprintln!("  orbit wake [--via IP:PORT] [--home IP:PORT] [--secret ...]");
-    eprintln!("  orbit reroute --hops <id@ip:port,...> [--via IP:PORT] [--ring 0]");
-    eprintln!("  orbit abort [--ring 1] [--via IP:PORT]");
-    eprintln!("  orbit status [--host 127.0.0.1:8080]");
+    eprintln!("usage: orbit <command> [args]   (see man/orbit.1)");
+    eprintln!("  check <file.orb>");
+    eprintln!("  compile <file.orb> [-o out.orbc]");
+    eprintln!("  run <file.orb> --input <file.txt> [--format ints|ascii] [--max-laps N]");
+    eprintln!("  ignite [--home ip:port] [--hops id@ip:port,...]");
+    eprintln!("  inject <file.orb> --input <file.txt> [--format ints|ascii] [--ring id]");
+    eprintln!("  deploy-wave <version> [--secret key]");
+    eprintln!("  hibernate [--via ip:port] [--secret key]");
+    eprintln!("  wake [--via ip:port] [--home ip:port] [--secret key]");
+    eprintln!("  reroute --hops <id@ip:port,...> [--via ip:port] [--ring id]");
+    eprintln!("  abort [--ring id] [--via ip:port]");
+    eprintln!("  status [--host ip:port]");
 }
 
 fn cmd_check(args: &[String]) {
@@ -68,32 +69,29 @@ fn cmd_check(args: &[String]) {
         process::exit(1);
     };
     let src = fs::read_to_string(path).unwrap_or_else(|e| {
-        eprintln!("failed to read {path}: {e}");
+        eprintln!("orbit: cannot read {path}: {e}");
         process::exit(1);
     });
     match compile_source(&src) {
         Ok((img, rep)) => {
-            println!("ORBIT Physics & kill-9 Check PASSED: {path}");
+            println!("check ok: {path}");
             println!(
-                "  @reg      (L1 in-packet)  : {:>6} / {:>7} bytes",
+                "  @reg        {:>6} / {:>7} B",
                 rep.reg_bytes,
                 MemoryTier::Reg.max_bytes()
             );
             println!(
-                "  @regional (L2 25ms fiber) : {:>6} / {:>7} bytes",
+                "  @regional   {:>6} / {:>7} B",
                 rep.regional_bytes,
                 MemoryTier::Regional.max_bytes()
             );
             println!(
-                "  @ocean    (L3 Earth ring) : {:>6} / {:>7} bytes",
+                "  @ocean      {:>6} / {:>7} B",
                 rep.ocean_bytes,
                 MemoryTier::Ocean.max_bytes()
             );
-            println!(
-                "  bytecode  (in-orbit .orbc): {:>6} /     960 bytes (single packet)",
-                img.code.len()
-            );
-            println!("  stateless guarantee       : VERIFIED (survives `kill -9`)");
+            println!("  bytecode    {:>6} /     960 B (1 packet)", img.code.len());
+            println!("  stateless   verified (kill -9 safe)");
         }
         Err(errs) => {
             for e in errs {
@@ -115,7 +113,7 @@ fn cmd_compile(args: &[String]) {
             let bytes = img.to_bytes();
             let out_path = arg_val(args, "-o").unwrap_or_else(|| format!("{path}c"));
             fs::write(&out_path, &bytes).expect("failed to write .orbc");
-            println!("compiled {path} -> {out_path} ({} bytes)", bytes.len());
+            println!("compiled {path} -> {out_path} ({} B)", bytes.len());
         }
         Err(errs) => {
             for e in errs {
@@ -124,6 +122,64 @@ fn cmd_compile(args: &[String]) {
             process::exit(1);
         }
     }
+}
+
+fn cmd_run(args: &[String]) {
+    let Some(orb_path) = args.first() else {
+        eprintln!("usage: orbit run <file.orb> --input <file.txt> [--format ints|ascii]");
+        process::exit(1);
+    };
+    let input_path = arg_val(args, "--input").expect("--input <file.txt> is required");
+    let format = arg_val(args, "--format").unwrap_or_else(|| "ints".to_string());
+    let max_laps: usize = arg_val(args, "--max-laps")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1024);
+
+    let src = fs::read_to_string(orb_path).expect("failed to read .orb file");
+    let (img, _) = match compile_source(&src) {
+        Ok(v) => v,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("{e}");
+            }
+            process::exit(1);
+        }
+    };
+
+    let raw_bytes = fs::read(&input_path).expect("failed to read input file");
+    let elems = parse_input_elements(&raw_bytes, &format);
+    let chunk_cap = ((DEFAULT_STRIPE_LEN - WORKSPACE_HDR_LEN - img.code.len()) / 8)
+        .min(160)
+        .max(1);
+    let mut chunks: Vec<Vec<i64>> = if elems.is_empty() {
+        vec![Vec::new()]
+    } else {
+        elems.chunks(chunk_cap).map(|c| c.to_vec()).collect()
+    };
+
+    let total_chunks = chunks.len();
+    let mut regs = img.init_regs;
+    let mut total_steps = 0usize;
+
+    for lap in 1..=max_laps {
+        for (idx, chunk) in chunks.iter_mut().enumerate() {
+            let is_last = (idx + 1) == total_chunks;
+            let outcome = execute_chunk(&img.code, &mut regs, chunk, idx, is_last);
+            total_steps += outcome.steps;
+            if let Some((day, val)) = outcome.committed_star {
+                println!(
+                    "run ok: day {day} = {val} (laps={lap}, chunks={total_chunks}, steps={total_steps})"
+                );
+                return;
+            }
+        }
+        if regs[0] >= 254 {
+            println!("halted without commit_star (laps={lap}, chunks={total_chunks}, steps={total_steps})");
+            return;
+        }
+    }
+    eprintln!("orbit: exceeded --max-laps {max_laps} without completion");
+    process::exit(1);
 }
 
 fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
@@ -198,13 +254,7 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
     };
 
     let raw_bytes = fs::read(&input_path).expect("failed to read input file");
-    let elems: Vec<i64> = match format.as_str() {
-        "ascii" => raw_bytes.iter().map(|&b| b as i64).collect(),
-        _ => String::from_utf8_lossy(&raw_bytes)
-            .split_whitespace()
-            .filter_map(|tok| tok.parse::<i64>().ok())
-            .collect(),
-    };
+    let elems = parse_input_elements(&raw_bytes, &format);
 
     let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind injector UDP socket");
     let chunk_cap = ((DEFAULT_STRIPE_LEN - WORKSPACE_HDR_LEN - img.code.len()) / 8)
@@ -439,30 +489,39 @@ fn cmd_status(args: &[String], dotenv: &DotEnv) {
         process::exit(1);
     }
 
-    println!("================ ORBIT MISSION CONTROL ================");
+    println!("orbit status ({host})");
     println!(
-        "  Heartbeat     : alive={} | mode={} | viewers={}",
+        "  heartbeat   alive={} (mode={}, viewers={})",
         json_field(body, "\"alive\":"),
         json_field(body, "\"orbitMode\":"),
         json_field(body, "\"viewers\":")
     );
     println!(
-        "  Earth Laps    : {} (RTT {} ms | Photon Duty {}%)",
+        "  orbit       lap {}, rtt {} ms, photon duty {}%",
         json_field(body, "\"lap\":"),
         json_field(body, "\"rttMs\":"),
         json_field(body, "\"photonDutyPct\":")
     );
     println!(
-        "  Resilience    : {} RS heals | {} `kill -9`s survived",
+        "  resilience  {} RS heals, {} SIGKILL survived",
         json_field(body, "\"eccHeals\":"),
         json_field(body, "\"killsSurvived\":")
     );
     println!(
-        "  Orbiting Stars: {} ★ (Day 1 = {})",
+        "  archive     {} star(s) committed (day 1 = {})",
         json_field(body, "\"stars\":"),
         json_field(body, "\"starDay1\":")
     );
-    println!("=======================================================");
+}
+
+fn parse_input_elements(raw_bytes: &[u8], format: &str) -> Vec<i64> {
+    match format {
+        "ascii" => raw_bytes.iter().map(|&b| b as i64).collect(),
+        _ => String::from_utf8_lossy(raw_bytes)
+            .split_whitespace()
+            .filter_map(|tok| tok.parse::<i64>().ok())
+            .collect(),
+    }
 }
 
 fn send_signed_control(

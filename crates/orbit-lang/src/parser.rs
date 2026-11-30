@@ -350,17 +350,47 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_and(&mut self) -> Result<Expr, CheckError> {
-        let mut lhs = self.parse_cmp()?;
+        let mut lhs = self.parse_bitor()?;
         while self.peek().kind == TokenKind::AndAnd {
             self.bump();
-            let rhs = self.parse_cmp()?;
+            let rhs = self.parse_bitor()?;
             lhs = Expr::Bin(BinOp::And, Box::new(lhs), Box::new(rhs));
         }
         Ok(lhs)
     }
 
+    fn parse_bitor(&mut self) -> Result<Expr, CheckError> {
+        let mut lhs = self.parse_bitxor()?;
+        while self.peek().kind == TokenKind::Pipe {
+            self.bump();
+            let rhs = self.parse_bitxor()?;
+            lhs = Expr::Bin(BinOp::BitOr, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_bitxor(&mut self) -> Result<Expr, CheckError> {
+        let mut lhs = self.parse_bitand()?;
+        while self.peek().kind == TokenKind::Caret {
+            self.bump();
+            let rhs = self.parse_bitand()?;
+            lhs = Expr::Bin(BinOp::BitXor, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_bitand(&mut self) -> Result<Expr, CheckError> {
+        let mut lhs = self.parse_cmp()?;
+        while self.peek().kind == TokenKind::Amp {
+            self.bump();
+            let rhs = self.parse_cmp()?;
+            lhs = Expr::Bin(BinOp::BitAnd, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
     fn parse_cmp(&mut self) -> Result<Expr, CheckError> {
-        let mut lhs = self.parse_add()?;
+        let mut lhs = self.parse_shift()?;
         loop {
             let op = match self.peek().kind {
                 TokenKind::EqEq => BinOp::Eq,
@@ -369,6 +399,21 @@ impl<'a> Parser<'a> {
                 TokenKind::Le => BinOp::Le,
                 TokenKind::Gt => BinOp::Gt,
                 TokenKind::Ge => BinOp::Ge,
+                _ => break,
+            };
+            self.bump();
+            let rhs = self.parse_shift()?;
+            lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs));
+        }
+        Ok(lhs)
+    }
+
+    fn parse_shift(&mut self) -> Result<Expr, CheckError> {
+        let mut lhs = self.parse_add()?;
+        loop {
+            let op = match self.peek().kind {
+                TokenKind::Shl => BinOp::Shl,
+                TokenKind::Shr => BinOp::Shr,
                 _ => break,
             };
             self.bump();

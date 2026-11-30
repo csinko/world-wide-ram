@@ -243,6 +243,26 @@ pub fn execute_chunk(
                     elems.swap(a as usize, b as usize);
                 }
             }
+            x if x == Op::BitAnd as u8 => {
+                let (b, a) = (pop!(), pop!());
+                push!(a & b);
+            }
+            x if x == Op::BitOr as u8 => {
+                let (b, a) = (pop!(), pop!());
+                push!(a | b);
+            }
+            x if x == Op::BitXor as u8 => {
+                let (b, a) = (pop!(), pop!());
+                push!(a ^ b);
+            }
+            x if x == Op::Shl as u8 => {
+                let (b, a) = (pop!(), pop!());
+                push!(a.wrapping_shl((b as u32) & 63));
+            }
+            x if x == Op::Shr as u8 => {
+                let (b, a) = (pop!(), pop!());
+                push!(a.wrapping_shr((b as u32) & 63));
+            }
             x if x == Op::Halt as u8 => break,
             _ => break,
         }
@@ -339,7 +359,13 @@ pub fn pack_workspace_stripe(
 }
 
 /// Unpack a workspace stripe on the stack, execute one pass, and write mutations back in place.
-pub fn execute_workspace_stripe(stripe_buf: &mut [u8]) -> Option<WorkspaceStep> {
+///
+/// When `carry_regs` is `Some`, the incoming `@reg` state from the preceding chunk in a
+/// multi-chunk sweep overrides the stripe's inline copy prior to execution.
+pub fn execute_workspace_stripe(
+    stripe_buf: &mut [u8],
+    carry_regs: Option<&[u8; 16]>,
+) -> Option<WorkspaceStep> {
     if stripe_buf.len() < WORKSPACE_HDR_LEN {
         return None;
     }
@@ -354,7 +380,11 @@ pub fn execute_workspace_stripe(stripe_buf: &mut [u8]) -> Option<WorkspaceStep> 
     }
 
     let mut regs = [0u8; 16];
-    regs.copy_from_slice(&stripe_buf[19..35]);
+    if let Some(carried) = carry_regs {
+        regs.copy_from_slice(carried);
+    } else {
+        regs.copy_from_slice(&stripe_buf[19..35]);
+    }
 
     let mut code = [0u8; 960];
     code[..code_len].copy_from_slice(&stripe_buf[WORKSPACE_HDR_LEN..data_start]);
@@ -455,9 +485,30 @@ mod tests {
             None,
         );
 
-        let step = execute_workspace_stripe(&mut stripe).unwrap();
+        let step = execute_workspace_stripe(&mut stripe, None).unwrap();
         assert_eq!(step.outcome.committed_star, Some((2, 42)));
         assert_eq!(stripe[10], 2);
         assert_eq!(i64::from_be_bytes(stripe[11..19].try_into().unwrap()), 42);
+    }
+
+    #[test]
+    fn executes_bitwise_operations() {
+        let src = r#"
+            @reg reg phase: u8 = 0
+            @reg reg acc: i64 = 0
+            @ocean ring nums: [i64; 4]
+
+            pass BITS when @reg.phase == 0 {
+                let x = ((pkt[0] << 4) | pkt[1]) ^ 15;
+                @reg.acc = (x & 255) >> 1;
+                @reg.phase = 255;
+                commit_star(3, @reg.acc);
+            }
+        "#;
+        let (img, _) = compile_source(src).unwrap();
+        let mut regs = img.init_regs;
+        // ((3 << 4) | 5) ^ 15 = (48 | 5) ^ 15 = 53 ^ 15 = 58; (58 & 255) >> 1 = 29
+        let outcome = execute_chunk(&img.code, &mut regs, &mut [3, 5], 0, true);
+        assert_eq!(outcome.committed_star, Some((3, 29)));
     }
 }
