@@ -251,6 +251,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     let html_path = arg_val(args, "--html").unwrap_or_else(|| "mission-control/index.html".into());
     let rfc_path = arg_val(args, "--rfc").unwrap_or_else(|| "docs/RFC-0001.txt".into());
     let man_path = arg_val(args, "--man").unwrap_or_else(|| "man/orbit.1".into());
+    let web_only = args.iter().any(|a| a == "--web-only");
 
     let assets = [
         (ASSET_INDEX_HTML, html_path),
@@ -305,31 +306,39 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
             }
         }
 
-        let mut gb = GuestbookStripe::default();
-        if let Some(seed) =
-            GuestbookEntry::sanitized(now_ms(), 0, b"orbit", b"first byte around the earth")
-        {
-            gb.push(seed);
+        if !web_only {
+            let mut gb = GuestbookStripe::default();
+            if let Some(seed) =
+                GuestbookEntry::sanitized(now_ms(), 0, b"orbit", b"first byte around the earth")
+            {
+                gb.push(seed);
+            }
+            let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
+            gb.encode(&mut gb_stripe).expect("encode guestbook");
+            launch_rs_stripe(
+                &sock,
+                &route,
+                RING_GUESTBOOK,
+                MemoryTier::Ocean,
+                chamber_bit,
+                &gb_stripe,
+                now_ms(),
+            );
         }
-        let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
-        gb.encode(&mut gb_stripe).expect("encode guestbook");
-        launch_rs_stripe(
-            &sock,
-            &route,
-            RING_GUESTBOOK,
-            MemoryTier::Ocean,
-            chamber_bit,
-            &gb_stripe,
-            now_ms(),
-        );
         if chamber == 0 {
             std::thread::sleep(Duration::from_millis(150));
         }
     }
 
-    println!(
-        "published dual-chamber web assets onto Ring 2 ({total_bytes} B across {total_stripes}x2 RS stripes) and guestbook onto Ring 3"
-    );
+    if web_only {
+        println!(
+            "published dual-chamber web assets onto Ring 2 ({total_bytes} B across {total_stripes}x2 RS stripes; Ring 3 untouched)"
+        );
+    } else {
+        println!(
+            "published dual-chamber web assets onto Ring 2 ({total_bytes} B across {total_stripes}x2 RS stripes) and guestbook onto Ring 3"
+        );
+    }
 }
 
 fn cmd_inject(args: &[String], dotenv: &DotEnv) {
