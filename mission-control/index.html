@@ -1,1173 +1,340 @@
-<!doctype html>
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
 <html lang="en">
+<!--
+  WORLD WIDE RAM — Mission Control Observatory
+  Hand-typed HTML. Zero frameworks. Zero local RAM.
+  Live telemetry arrives via read-only Server-Sent Events (/events).
+-->
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
   <title>World Wide RAM</title>
-
-  <style>
-    :root {
-      color-scheme: light dark;
-    }
-
+  <style type="text/css">
     body {
-      margin: 0;
-      background: light-dark(#c9c9c4, #292d34);
+      background: #c0c0c0;
+      color: #000000;
+      font-family: "Times New Roman", Times, serif;
+      font-size: 16px;
+      line-height: 1.38;
+      margin: 18px auto;
+      max-width: 780px;
+      padding: 0 14px 28px;
     }
-
-    #wwram-observatory {
-      --paper: light-dark(#c9c9c4, #292d34);
-      --ink: light-dark(#14191d, #e9e9e0);
-      --panel: light-dark(#e6e6df, #353b43);
-      --field: light-dark(#f5f4ed, #20262e);
-      --rule: light-dark(#858984, #6b737d);
-      --shine: light-dark(#ffffff, #777f88);
-      --link: light-dark(#0000a7, #a6bcff);
-      --title: light-dark(#00006f, #12175a);
-
-      width: 100%;
-      max-width: 1100px;
-      margin: 0 auto;
-      color: var(--ink);
-      font: 15px/1.4 "Times New Roman", Times, serif;
+    a:link { color: #0000ee; }
+    a:visited { color: #551a8b; }
+    h1 { margin: 8px 0 4px; font-size: 34px; font-weight: normal; }
+    h2 { margin: 18px 0 6px; font-size: 20px; }
+    pre, code, tt { font-family: "Courier New", Courier, monospace; font-size: 13px; }
+    table.box { background: #dfdfdf; border-collapse: collapse; width: 100%; }
+    table.box td, table.box th { border: 1px solid #666666; padding: 5px 8px; text-align: left; }
+    table.box th { background: #b0b0b0; font-family: "Courier New", Courier, monospace; font-size: 12px; }
+    .mapwrap { background: #001824; border: 2px inset #ffffff; padding: 6px; }
+    .mapwrap svg { display: block; width: 100%; height: auto; }
+    .land { fill: #123642; stroke: #3a6b73; stroke-width: 0.7; }
+    .route { fill: none; stroke: #6fb5b8; stroke-width: 1.4; }
+    .node { fill: #ffffff; stroke: #001824; stroke-width: 1.8; }
+    .pkt { fill: #ffcc33; stroke: #000000; stroke-width: 1; }
+    .city { fill: #d8eceb; font-family: "Courier New", Courier, monospace; font-size: 13px; }
+    .counter {
+      display: inline-block;
+      background: #000000;
+      color: #66ff66;
+      font-family: "Courier New", Courier, monospace;
+      font-weight: bold;
+      padding: 2px 6px;
+      border: 2px inset #808080;
+      letter-spacing: 2px;
     }
-
-    #wwram-observatory,
-    #wwram-observatory * {
-      box-sizing: border-box;
-    }
-
-    #wwram-observatory a {
-      color: var(--link);
-      text-decoration: underline;
-    }
-
-    #wwram-observatory button {
-      font-family: inherit;
-      touch-action: manipulation;
-    }
-
-    #wwram-observatory button:not(:disabled) {
+    .btn {
+      font-family: "MS Sans Serif", Arial, sans-serif;
+      font-size: 13px;
+      padding: 3px 10px;
+      background: #c0c0c0;
+      border: 2px outset #ffffff;
       cursor: pointer;
     }
-
-    #wwram-observatory button:disabled {
-      cursor: default;
-    }
-
-    .wwr-page {
-      min-width: 0;
-      padding: 18px 24px 20px;
-      background: var(--paper);
-    }
-
-    .wwr-mast {
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-      padding-bottom: 8px;
-      border-bottom: 1px solid var(--rule);
-      font: 11px/1.4 "Courier New", monospace;
-      letter-spacing: 0.5px;
-    }
-
-    .wwr-header {
-      padding: 20px 0 14px;
-      text-align: center;
-    }
-
-    .wwr-kicker {
-      font-size: 14px;
-    }
-
-    .wwr-header h1 {
-      margin: 8px 0 4px;
-      font-size: 48px;
-      font-weight: 400;
-      line-height: 1.05;
-      letter-spacing: -2px;
-    }
-
-    .wwr-header h1 i {
-      color: var(--link);
-    }
-
-    .wwr-header p {
-      margin: 8px 0 14px;
-      font-size: 17px;
-    }
-
-    .wwr-nav {
-      display: flex;
-      justify-content: center;
-      flex-wrap: wrap;
-      gap: 8px 22px;
-      font-size: 14px;
-    }
-
-    .wwr-intro {
-      padding: 12px 0 14px;
-      border-top: 1px solid var(--rule);
-      text-align: center;
-      font-size: 16px;
-    }
-
-    /* The embedded instrument window. */
-
-    .wwr-window {
-      padding: 3px;
-      background: var(--paper);
-      border: 2px solid;
-      border-color:
-        var(--shine) var(--rule) var(--rule) var(--shine);
-      box-shadow: 1px 1px 0 #171c24;
-    }
-
-    .wwr-titlebar {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 12px;
-      padding: 5px 8px;
-      color: #fff;
-      background: var(--title);
-      font: 500 13px/1.3 Arial, sans-serif;
-    }
-
-    .wwr-title-meta {
-      font: 11px/1.3 "Courier New", monospace;
-      letter-spacing: 0.4px;
-    }
-
-    .wwr-machine-strip {
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 14px 24px;
-      padding: 9px 8px;
-      border-bottom: 1px solid var(--rule);
-      font: 12px/1.4 "Courier New", monospace;
-    }
-
-    .wwr-machine-strip strong {
-      margin-left: 4px;
-      font-weight: 500;
-      white-space: nowrap;
-    }
-
-    .wwr-instrument {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) 210px;
-      gap: 4px;
-      padding-top: 4px;
-    }
-
-    /* Map and packet rendering. */
-
-    .wwr-map-area {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      color: #b5cece;
-      background: #081c28;
-    }
-
-    .wwr-map-label {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 12px 12px 0;
-      font: 11px/1.3 "Courier New", monospace;
-      letter-spacing: 0.8px;
-    }
-
-    .wwr-map-label span {
-      color: #8ca7ac;
-    }
-
-    .wwr-map {
-      position: relative;
-      width: 100%;
-      height: 258px;
-      overflow: hidden;
-    }
-
-    .wwr-map svg {
-      display: block;
-      width: 100%;
-      height: 100%;
-    }
-
-    .wwr-grid {
-      fill: none;
-      stroke: #25404c;
-      stroke-width: 0.5;
-    }
-
-    .wwr-land {
-      fill: #153341;
-      stroke: #38616b;
-      stroke-width: 0.65;
-      vector-effect: non-scaling-stroke;
-    }
-
-    .wwr-route {
-      fill: none;
-      stroke: #6ba9ac;
-      stroke-width: 1.3;
-      vector-effect: non-scaling-stroke;
-    }
-
-    .wwr-node {
-      fill: #d3e3dd;
-      stroke: #081c28;
-      stroke-width: 2;
-      vector-effect: non-scaling-stroke;
-    }
-
-    .wwr-packet {
-      fill: #ffcf5c;
-      stroke: #402e0b;
-      stroke-width: 1;
-      vector-effect: non-scaling-stroke;
-    }
-
-    .wwr-packet-halo {
-      fill: #ffcf5c;
-      opacity: 0.18;
-    }
-
-    .wwr-map-city {
-      position: absolute;
-      padding: 2px 4px;
-      color: #d6e7e5;
-      background: #081c28e6;
-      font: 11px/1.25 "Courier New", monospace;
-      white-space: nowrap;
-      pointer-events: none;
-      transform: translate(-50%, 9px);
-    }
-
-    .wwr-map-city small {
-      display: block;
-      color: #9bb6ba;
-      font-size: 11px;
-    }
-
-    .wwr-map-footer {
-      display: flex;
-      justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 12px;
-      margin-top: auto;
-      padding: 6px 12px 12px;
-      color: #a6c0c2;
-      font: 11px/1.3 "Courier New", monospace;
-    }
-
-    .wwr-key {
-      display: inline-block;
-      width: 7px;
-      height: 7px;
-      margin-right: 6px;
-      background: #ffcf5c;
-    }
-
-    /* Address inspector. */
-
-    .wwr-inspector {
-      min-width: 0;
-      padding: 14px 12px;
-      border: 1px solid var(--rule);
-      background: var(--panel);
-    }
-
-    .wwr-inspector-heading {
-      font: 11px/1.3 "Courier New", monospace;
-      letter-spacing: 0.8px;
-    }
-
-    .wwr-address {
-      padding: 8px 0;
-      color: var(--link);
-      font: 500 27px/1.4 "Courier New", monospace;
-    }
-
-    .wwr-inspector dl {
-      margin: 0 0 18px;
-      font: 12px/1.4 "Courier New", monospace;
-    }
-
-    .wwr-inspector dl div {
-      display: flex;
-      justify-content: space-between;
-      gap: 8px;
-      padding: 6px 0;
-      border-bottom: 1px dotted var(--rule);
-    }
-
-    .wwr-inspector dt,
-    .wwr-inspector dd {
-      margin: 0;
-    }
-
-    .wwr-inspector dd {
-      text-align: right;
-    }
-
-    .wwr-follow {
-      width: 100%;
-      padding: 9px 6px;
-      color: var(--ink);
-      background: var(--paper);
-      border: 2px solid;
-      border-color:
-        var(--shine) var(--rule) var(--rule) var(--shine);
-      box-shadow: 1px 1px 0 var(--ink);
-      font: 13px/1.3 Arial, sans-serif;
-    }
-
-    .wwr-follow:active {
-      border-color:
-        var(--rule) var(--shine) var(--shine) var(--rule);
-      box-shadow: none;
-    }
-
-    .wwr-follow:disabled {
-      opacity: 0.7;
-    }
-
-    .wwr-replay-label {
-      margin-top: 8px;
-      text-align: center;
-      font-size: 12px;
-    }
-
-    .wwr-status {
-      display: flex;
-      align-items: flex-start;
-      gap: 7px;
-      min-height: 31px;
-      margin-top: 4px;
-      padding: 7px 8px;
-      border: 1px solid;
-      border-color:
-        var(--rule) var(--shine) var(--shine) var(--rule);
-      font: 12px/1.35 "Courier New", monospace;
-    }
-
-    .wwr-lamp {
-      flex: 0 0 8px;
-      width: 8px;
-      height: 8px;
-      margin-top: 3px;
-      background: #43844a;
-    }
-
-    /* Memory directory. */
-
-    .wwr-directory {
-      padding: 18px 0 16px;
-    }
-
-    .wwr-directory h2 {
-      display: inline-block;
-      margin: 0 0 3px;
-      font: 500 18px/1.3 "Times New Roman", serif;
-    }
-
-    .wwr-directory-hint {
-      margin-left: 12px;
-      font-size: 13px;
-    }
-
-    .wwr-cells {
-      display: grid;
-      grid-template-columns: repeat(4, minmax(0, 1fr));
-      gap: 8px;
-      margin-top: 9px;
-    }
-
-    .wwr-cells button {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      gap: 7px;
-      padding: 9px 10px;
-      border: 1px solid var(--rule);
-      color: var(--ink);
-      background: var(--field);
-      font: 13px/1.4 "Courier New", monospace;
-    }
-
-    .wwr-cells button span {
-      color: var(--link);
-      text-decoration: underline;
-    }
-
-    .wwr-cells button b {
-      font-weight: 500;
-    }
-
-    .wwr-cells button[aria-pressed="true"] {
-      background: var(--panel);
-      box-shadow: inset 3px 0 0 var(--link);
-    }
-
-    /* Old-web badges and the world-lap counter. */
-
-    .wwr-footer {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      flex-wrap: wrap;
-      gap: 20px;
-      padding-top: 15px;
-      border-top: 1px solid var(--rule);
-    }
-
-    .wwr-badges {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 5px;
-    }
-
-    .wwr-badges > span {
-      display: block;
-      min-width: 74px;
-      padding: 3px 5px;
-      border: 1px solid var(--rule);
-      background: var(--panel);
-      box-shadow: inset 1px 1px 0 var(--shine);
-      text-align: center;
-      font: 11px/1.2 "Courier New", monospace;
-    }
-
-    .wwr-badges b {
-      font-weight: 500;
-      letter-spacing: 0.4px;
-    }
-
-    .wwr-lap-counter {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font: 12px/1.3 "Times New Roman", serif;
-    }
-
-    .wwr-lap-counter b {
-      padding: 4px 5px;
-      border: 2px inset var(--rule);
-      color: #e4e9ce;
-      background: #172024;
-      white-space: nowrap;
-      font: 13px/1.3 "Courier New", monospace;
-    }
-
-    @media (max-width: 720px) {
-      .wwr-instrument {
-        grid-template-columns: minmax(0, 1fr);
-      }
-
-      .wwr-inspector {
-        display: grid;
-        grid-template-columns: 1fr 1fr;
-        gap: 0 16px;
-        padding: 10px 12px;
-      }
-
-      .wwr-inspector-heading,
-      .wwr-address {
-        grid-column: 1;
-      }
-
-      .wwr-inspector dl {
-        grid-column: 2;
-        grid-row: 1 / 4;
-        margin: 0;
-      }
-
-      .wwr-follow {
-        grid-column: 1;
-        align-self: center;
-      }
-
-      .wwr-replay-label {
-        grid-column: 1;
-      }
-
-      .wwr-title-meta {
-        display: none;
-      }
-
-      .wwr-map {
-        height: 250px;
-      }
-    }
-
-    @media (max-width: 460px) {
-      .wwr-page {
-        padding: 12px;
-      }
-
-      .wwr-header h1 {
-        font-size: 37px;
-        letter-spacing: -1.7px;
-      }
-
-      .wwr-machine-strip {
-        gap: 6px 10px;
-        font-size: 11px;
-      }
-
-      .wwr-map {
-        height: 224px;
-      }
-
-      .wwr-map-label span,
-      .wwr-map-city small {
-        display: none;
-      }
-
-      .wwr-cells {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-      }
-
-      .wwr-directory-hint {
-        display: block;
-        margin-left: 0;
-      }
-
-      .wwr-intro {
-        font-size: 14px;
-      }
-
-      .wwr-inspector {
-        gap: 0 12px;
-      }
-
-      .wwr-inspector dl,
-      .wwr-replay-label {
-        font-size: 11px;
-      }
-
-      .wwr-footer {
-        gap: 12px;
-      }
-    }
-
-    @media (pointer: coarse) {
-      .wwr-follow,
-      .wwr-cells button {
-        min-height: 44px;
-      }
-
-      .wwr-nav a {
-        padding: 10px 0;
-      }
+    .btn:active { border-style: inset; }
+    .logbox {
+      background: #ffffff;
+      border: 2px inset #808080;
+      padding: 8px;
+      height: 130px;
+      overflow-y: auto;
+      margin: 6px 0 0;
     }
   </style>
 </head>
-
 <body>
-  <main id="wwram-observatory">
-    <div class="wwr-page">
-      <div class="wwr-mast">
-        <span>THE WORLD WIDE RAM PROJECT</span>
-        <span class="wwr-mast-telemetry">Connecting to live telemetry…</span>
-      </div>
 
-      <header class="wwr-header">
-        <div class="wwr-kicker">
-          An experiment on the World Wide Web
-        </div>
+<p><tt>THE WORLD WIDE RAM PROJECT &nbsp;|&nbsp; <span id="mast">Connecting to live telemetry...</span></tt></p>
+<hr>
 
-        <h1>World Wide <i>RAM</i></h1>
-        <p>Every byte takes the scenic route.</p>
+<center>
+  <h1>World Wide <i>RAM</i></h1>
+  <p><i>Every byte takes the scenic route.</i></p>
+  <p>
+    [ <a href="#live">Live Orbit</a>
+    | <a href="#mem">Memory Directory</a>
+    | <a href="#log">Telemetry Log</a>
+    | <a href="#about">How It Works</a> ]
+  </p>
+</center>
 
-        <nav class="wwr-nav" aria-label="Page sections">
-          <a href="#wwr-memory">[ The live experiment ]</a>
-          <a href="#wwr-addresses">[ Memory directory ]</a>
-        </nav>
-      </header>
+<hr>
 
-      <div class="wwr-intro">
-        This computer remembers things by sending them around the world.
-      </div>
+<p>
+  This computer has <b>0 bytes of local RAM</b> and <b>0 bytes of disk storage</b>.
+  It remembers Advent of Code state exclusively by bouncing Reed-Solomon UDP packets
+  around Earth through undersea fiber-optic cables. If the loop ever stops breathing,
+  every byte of memory vanishes.
+</p>
 
-      <section
-        class="wwr-window"
-        id="wwr-memory"
-        aria-label="Memory transit viewer"
-      >
-        <div class="wwr-titlebar">
-          <span>Memory transit viewer</span>
-          <span class="wwr-title-meta">ORBIT / WORLD WIDE RAM</span>
-        </div>
+<h2 id="live">1. Live Transit Monitor</h2>
 
-        <div class="wwr-machine-strip">
-          <span>Local RAM <strong>0 bytes</strong></span>
-          <span>In glass fiber <strong class="wwr-duty">99.96%</strong></span>
-          <span>Round trip <strong class="wwr-rtt">-- ms</strong></span>
-          <span>RS heals <strong class="wwr-heals">0</strong></span>
-        </div>
+<table class="box" summary="Machine telemetry">
+  <tr>
+    <th>HEARTBEAT</th>
+    <th>LOCAL RAM</th>
+    <th>ROUND TRIP</th>
+    <th>IN GLASS FIBER</th>
+    <th>RS ECC HEALS</th>
+    <th>KILL -9 SURVIVED</th>
+  </tr>
+  <tr>
+    <td><b id="st-alive">WAITING</b></td>
+    <td><tt>0 bytes</tt></td>
+    <td><tt id="st-rtt">-- ms</tt></td>
+    <td><tt id="st-duty">--%</tt></td>
+    <td><tt id="st-heals">0</tt></td>
+    <td><tt id="st-kills">0</tt></td>
+  </tr>
+</table>
 
-        <div class="wwr-instrument">
-          <div class="wwr-map-area">
-            <div class="wwr-map-label">
-              MEMORY IN FLIGHT
-              <span class="wwr-route-mode">SCHEMATIC ROUTE</span>
-            </div>
+<p></p>
 
-            <div class="wwr-map">
-              <svg
-                viewBox="0 0 900 430"
-                preserveAspectRatio="none"
-                role="img"
-                aria-label="Memory route between Iowa, Frankfurt, Tokyo, and Sydney"
-              >
-                <defs>
-                  <pattern
-                    id="wwr-grid"
-                    width="60"
-                    height="40"
-                    patternUnits="userSpaceOnUse"
-                  >
-                    <path class="wwr-grid" d="M60 0H0V40"/>
-                  </pattern>
-                </defs>
+<div class="mapwrap">
+  <svg viewBox="0 0 900 430" role="img" aria-label="World Wide RAM route map">
+    <path class="land" d="
+      M548,120L559,123L555,116L559,113L548,105L553,103L548,98L541,104L550,115Z
+      M756,57L752,57L761,62L751,68L739,68L747,80L745,89L732,75L735,62L732,66L724,64L726,70L703,70L698,80L712,84L717,95L715,106L704,116L712,128L708,130L700,117L692,119L691,113L685,119L697,123L692,129L703,145L694,159L684,165L678,162L674,167L684,182L683,189L676,195L664,183L663,193L672,202L675,213L661,195L657,174L652,177L642,159L621,176L617,196L603,163L599,164L589,152L564,150L553,140L549,141L556,154L558,151L563,156L568,150L576,160L567,174L543,184L522,142L521,147L517,141L542,187L560,189L555,203L533,231L536,255L524,265L525,275L503,301L487,302L475,261L479,242L469,219L469,205L459,200L433,205L414,186L414,161L438,126L446,128L469,122L473,133L489,140L493,134L521,138L523,124L506,124L502,117L514,111L532,112L521,103L525,98L516,105L509,99L504,109L507,113L495,115L497,125L489,111L477,102L475,106L487,115L482,121L466,105L456,108L446,124L432,124L432,108L447,106L448,101L441,94L465,83L465,74L469,73L470,82L486,81L490,73L494,74L492,70L501,68L487,66L487,60L493,56L490,54L481,61L479,77L474,78L468,69L460,71L459,63L481,46L495,43L517,50L517,54L506,53L513,59L524,54L522,49L528,53L549,46L563,50L557,44L560,39L566,41L572,54L574,50L568,40L580,42L576,38L607,30L626,35L621,37L649,38L662,44L674,43L672,40L742,47Z
+      M220,46L290,51L300,42L304,52L315,46L314,52L283,67L283,74L299,79L300,88L303,80L311,76L314,62L322,62L328,65L329,72L336,67L338,76L347,83L313,99L326,93L325,100L334,101L311,108L312,112L304,113L297,123L297,118L295,129L282,139L282,153L277,141L257,141L247,147L244,159L249,171L258,168L259,163L267,163L260,176L272,178L273,194L285,194L296,185L296,193L299,186L309,191L317,189L324,199L336,202L345,219L374,230L364,271L350,278L341,301L331,301L334,312L325,313L327,318L321,319L325,323L320,330L324,336L319,350L309,345L304,333L307,322L304,324L302,309L301,262L288,253L274,228L277,214L284,206L282,195L276,198L263,183L227,168L227,159L214,136L219,159L211,147L210,133L203,120L212,95L216,96L210,89L210,72L192,66L180,70L186,65L147,81L170,70L161,71L163,68L159,67L177,57L166,55L178,54L177,48L199,43Z
+      M384,22L412,20L421,22L405,23L432,24L421,26L422,32L417,32L420,37L411,41L415,44L407,45L414,45L383,55L371,68L365,66L360,52L367,46L361,45L367,45L361,42L361,36L340,30L361,23Z
+      M709,297L690,304L684,302L691,270L706,265L720,251L727,253L733,244L743,246L739,253L748,260L756,243L770,281L752,310L736,313L731,302L728,304L732,298L726,303L723,296Z
+      M444,83L441,71L445,71L444,77L453,88L439,91Z
+      M733,118L735,128L717,131L719,138L714,133L730,120L728,113Z
+      M754,222L768,231L774,242L762,235L757,239L746,237L747,229L737,226L735,223L739,222L732,218L739,218L742,224L747,220Z
+    "/>
+    <!-- Leg 0: Iowa -> Frankfurt -->
+    <path class="route" d="M260,113 Q365,62 466,91"/>
+    <!-- Leg 1: Frankfurt -> Tokyo -->
+    <path class="route" d="M466,91 Q595,45 733,127"/>
+    <!-- Leg 2: Tokyo -> Sydney -->
+    <path class="route" d="M733,127 Q768,215 758,301"/>
+    <!-- Leg 3: Sydney -> Iowa (Pacific wrap) -->
+    <path class="route" d="M758,301 Q805,275 855,245 M45,245 Q145,150 260,113"/>
 
-                <rect width="900" height="430" fill="url(#wwr-grid)"/>
+    <circle class="node" cx="260" cy="113" r="4"/>
+    <circle class="node" cx="466" cy="91" r="4"/>
+    <circle class="node" cx="733" cy="127" r="4"/>
+    <circle class="node" cx="758" cy="301" r="4"/>
 
-                <!--
-                  Simplified geographic outlines derived from world-atlas@2.
-                  Geometry is embedded, so no map service is required.
-                -->
-                <path
-                  class="wwr-land"
-                  d="
-                    M548,120L559,123L555,116L559,113L548,105L553,103L548,98L541,104L550,115Z
-                    M155,48L157,54L164,54L144,57Z
-                    M756,57L752,57L761,62L751,68L739,68L747,80L745,89L732,75L735,62L732,66L724,64L726,70L703,70L698,80L712,84L717,95L715,106L704,116L712,128L708,130L700,117L692,119L691,113L685,119L697,123L692,129L703,145L694,159L684,165L678,162L674,167L684,182L683,189L676,195L664,183L663,193L672,202L675,213L661,195L657,174L652,177L642,159L621,176L617,196L603,163L599,164L589,152L564,150L553,140L549,141L556,154L558,151L563,156L568,150L576,160L567,174L543,184L522,142L521,147L517,141L542,187L560,189L555,203L533,231L536,255L524,265L525,275L503,301L487,302L475,261L479,242L469,219L469,205L459,200L433,205L414,186L414,161L438,126L446,128L469,122L473,133L489,140L493,134L521,138L523,124L506,124L502,117L514,111L532,112L521,103L525,98L516,105L509,99L504,109L507,113L495,115L497,125L489,111L477,102L475,106L487,115L482,121L466,105L456,108L446,124L432,124L432,108L447,106L448,101L441,94L465,83L465,74L469,73L470,82L486,81L490,73L494,74L492,70L501,68L487,66L487,60L493,56L490,54L481,61L479,77L474,78L468,69L460,71L459,63L481,46L495,43L517,50L517,54L506,53L513,59L524,54L522,49L528,53L549,46L563,50L557,44L560,39L566,41L572,54L574,50L568,40L580,42L576,38L607,30L626,35L621,37L649,38L662,44L674,43L672,40L742,47Z
-                    M220,46L290,51L300,42L304,52L315,46L314,52L283,67L283,74L299,79L300,88L303,80L311,76L314,62L322,62L328,65L329,72L336,67L338,76L347,83L313,99L326,93L325,100L334,101L311,108L312,112L304,113L297,123L297,118L295,129L282,139L282,153L277,141L257,141L247,147L244,159L249,171L258,168L259,163L267,163L260,176L272,178L273,194L285,194L296,185L296,193L299,186L309,191L317,189L324,199L336,202L345,219L374,230L364,271L350,278L341,301L331,301L334,312L325,313L327,318L321,319L325,323L320,330L324,336L319,350L309,345L304,333L307,322L304,324L302,309L301,262L288,253L274,228L277,214L284,206L282,195L276,198L263,183L227,168L227,159L214,136L219,159L211,147L210,133L203,120L212,95L216,96L210,89L210,72L192,66L180,70L186,65L147,81L170,70L161,71L163,68L159,67L177,57L166,55L178,54L177,48L199,43Z
-                    M313,37L303,32L327,35Z
-                    M346,88L342,92L349,94L348,99L336,97Z
-                    M325,41L334,42L347,52L336,54L339,60L332,59L335,63L316,57L329,52L324,46L306,45L311,38Z
-                    M261,37L269,39L249,42Z
-                    M282,39L286,46L283,48L259,46L268,45L259,45L263,40Z
-                    M311,25L324,27L312,29Z
-                    M320,23L363,22L314,33L331,25Z
-                    M754,222L768,231L774,242L762,235L757,239L746,237L747,229L737,226L735,223L739,222L732,218L739,218L742,224L747,220Z
-                    M699,202L707,202L703,208L707,214L700,226L692,225L685,213Z
-                    M715,214L720,212L709,217L716,218L712,221L716,228L710,223L708,230L707,219Z
-                    M684,232L699,237L677,233Z
-                    M675,219L678,231L655,202Z
-                    M322,347L331,352L324,354L311,348L319,351Z
-                    M534,38L555,33L541,37L538,41L543,44L533,43Z
-                    M472,27L482,28L474,32L465,27Z
-                    M384,22L412,20L421,22L405,23L432,24L421,26L422,32L417,32L420,37L411,41L415,44L407,45L414,45L383,55L371,68L365,66L360,52L367,46L361,45L367,45L361,42L361,36L340,30L361,23Z
-                    M277,158L293,166L285,166L278,159L271,161Z
-                    M556,247L558,254L550,276L542,279L544,258Z
-                    M802,316L796,320L802,302L803,309L809,310Z
-                    M782,325L795,319L780,331L772,332Z
-                    M709,297L690,304L684,302L691,270L706,265L720,251L727,253L733,244L743,246L739,253L748,260L756,243L770,281L752,310L736,313L731,302L728,304L732,298L726,303L723,296Z
-                    M444,83L441,71L445,71L444,77L453,88L439,91Z
-                    M426,53L425,58L418,60L409,57Z
-                    M710,170L709,178L716,185L706,179L706,170Z
-                    M733,118L735,128L717,131L719,138L714,133L730,120L728,113Z
-                    M733,106L727,112L725,102Z
-                    M377,402L387,406L371,406Z
-                    M206,413L257,414L224,408L237,406L210,400L228,399L225,397L343,392L337,381L349,372L341,382L355,394L333,400L340,402L334,404L368,411L409,406L397,402L423,397L432,389L486,388L506,383L513,386L540,377L564,382L559,391L598,378L653,380L679,376L680,380L694,380L724,390L697,400L698,404L680,408L694,413L664,418L236,418Z
-                  "
-                />
+    <text class="city" id="lbl-0" x="268" y="130">Iowa (Home)</text>
+    <text class="city" id="lbl-1" x="474" y="88">Frankfurt</text>
+    <text class="city" id="lbl-2" x="741" y="125">Tokyo</text>
+    <text class="city" id="lbl-3" x="766" y="305">Sydney</text>
 
-                <!-- Route order must match the places array in the script. -->
+    <circle class="pkt" id="pkt" cx="260" cy="113" r="6"/>
+  </svg>
+</div>
 
-                <!-- Iowa -> Frankfurt -->
-                <path
-                  class="wwr-route"
-                  d="M260.2,112.6L263.5,110.2L266.9,107.7L270.3,105.4L273.8,103L277.3,100.7L280.9,98.5L284.6,96.3L288.4,94.2L292.2,92.1L296.1,90.1L300,88.2L304.1,86.3L308.1,84.5L312.3,82.8L316.5,81.1L320.8,79.6L325.2,78.1L329.6,76.7L334.1,75.4L338.6,74.2L343.2,73.2L347.9,72.2L352.5,71.3L357.2,70.6L362,69.9L366.7,69.4L371.5,69L376.2,68.7L381,68.5L385.7,68.5L390.4,68.6L395.1,68.8L399.7,69.1L404.3,69.6L408.8,70.2L413.2,70.8L417.6,71.6L421.8,72.6L426,73.6L430.1,74.7L434.2,75.9L438.1,77.3L441.9,78.7L445.7,80.2L449.3,81.8L452.9,83.4L456.4,85.2L459.8,87L463.2,88.9L466.4,90.9"
-                />
+<p>
+  <button type="button" class="btn" id="follow-btn">Follow one byte (slowed 6s)</button>
+  &nbsp;<tt id="status-line">Waiting for live heartbeat...</tt>
+</p>
 
-                <!-- Frankfurt -> Tokyo -->
-                <path
-                  class="wwr-route"
-                  d="M466.4,90.9L469.4,87.7L472.5,84.7L475.7,81.7L479.2,78.8L482.7,76L486.5,73.3L490.4,70.7L494.6,68.3L499,66L503.6,63.8L508.5,61.8L513.6,60L519.1,58.3L524.8,56.9L530.8,55.6L537,54.6L543.5,53.7L550.2,53.2L557.1,52.8L564.2,52.7L571.4,52.9L578.6,53.3L585.8,53.9L593.1,54.8L600.2,55.9L607.3,57.2L614.2,58.7L621,60.4L627.7,62.3L634.2,64.4L640.6,66.6L646.8,68.9L652.8,71.4L658.7,74L664.4,76.7L670,79.5L675.4,82.4L680.6,85.5L685.8,88.6L690.7,91.7L695.5,95L700.2,98.3L704.8,101.7L709.2,105.1L713.5,108.6L717.6,112.1L721.7,115.7L725.6,119.3L729.4,122.9L733,126.6"
-                />
+<h2 id="mem">2. Memory Directory (Orbiting Ring 0)</h2>
 
-                <!-- Tokyo -> Sydney -->
-                <path
-                  class="wwr-route"
-                  d="M733,126.6L735.1,130L737.1,133.5L739,137L740.8,140.5L742.6,144L744.3,147.5L745.9,151L747.4,154.5L748.9,158L750.3,161.5L751.7,165L753,168.4L754.2,171.9L755.3,175.4L756.4,178.9L757.4,182.4L758.4,185.9L759.3,189.4L760.2,192.8L761,196.3L761.7,199.8L762.4,203.3L763,206.8L763.5,210.2L764,213.7L764.5,217.2L764.9,220.7L765.2,224.2L765.5,227.6L765.7,231.1L765.8,234.6L766,238.1L766,241.6L766,245L765.9,248.5L765.8,252L765.7,255.5L765.4,259L765.2,262.5L764.8,266L764.4,269.4L764,272.9L763.5,276.4L762.9,279.9L762.3,283.4L761.7,286.9L760.9,290.4L760.2,293.9L759.3,297.4L758.4,300.9"
-                />
+<table class="box" summary="Orbiting memory cells">
+  <tr>
+    <th>ADDRESS</th>
+    <th>LABEL</th>
+    <th>LIVE VALUE</th>
+    <th>LAST SEEN</th>
+    <th>NEXT HOP</th>
+  </tr>
+  <tr>
+    <td><a href="#mem" class="cell-pick" data-key="starDay1" data-addr="0x0001">0x0001</a></td>
+    <td>Day 1 Star</td>
+    <td><tt id="val-starDay1">0</tt></td>
+    <td rowspan="4"><tt id="last-hop">Iowa</tt></td>
+    <td rowspan="4"><tt id="next-hop">Frankfurt</tt></td>
+  </tr>
+  <tr>
+    <td><a href="#mem" class="cell-pick" data-key="stars" data-addr="0x0008">0x0008</a></td>
+    <td>Total Stars</td>
+    <td><tt id="val-stars">0</tt></td>
+  </tr>
+  <tr>
+    <td><a href="#mem" class="cell-pick" data-key="eccHeals" data-addr="0x0010">0x0010</a></td>
+    <td>Reed-Solomon Heals</td>
+    <td><tt id="val-eccHeals">0</tt></td>
+  </tr>
+  <tr>
+    <td><a href="#mem" class="cell-pick" data-key="killsSurvived" data-addr="0x0018">0x0018</a></td>
+    <td>CPU kill -9s Survived</td>
+    <td><tt id="val-killsSurvived">0</tt></td>
+  </tr>
+</table>
 
-                <!-- Sydney -> Iowa, wrapping across the map boundary -->
-                <path
-                  class="wwr-route"
-                  d="M758.4,300.9L765.2,297.7L771.9,294.4L778.4,290.9L784.9,287.4L791.2,283.7L797.3,279.9L803.3,276.1L809.2,272.1L815,268.1L820.6,264.1L826,259.9L831.3,255.8L834.5,253.2M65.5,253.2L66.9,251.6L70.3,247.3L73.7,243L77.2,238.7L80.8,234.4L84.4,230L88.2,225.6L92,221.3L95.9,216.9L100,212.5L104.1,208.1L108.3,203.8L112.7,199.4L117.2,195L121.7,190.7L126.4,186.4L131.3,182.2L136.2,177.9L141.3,173.7L146.5,169.6L151.8,165.5L157.3,161.5L162.9,157.5L168.6,153.6L174.4,149.8L180.4,146.1L186.5,142.5L192.7,139L199.1,135.6L205.5,132.4L212.1,129.3L218.7,126.4L225.5,123.6L232.3,121L239.2,118.6L246.2,116.4L253.2,114.4L260.2,112.6"
-                />
+<h2 id="log">3. Passive Telemetry Log</h2>
+<pre class="logbox" id="logbox">Waiting for passive UDP tap events...</pre>
 
-                <circle class="wwr-node" cx="260.2" cy="112.6" r="4"/>
-                <circle class="wwr-node" cx="466.4" cy="90.9" r="4"/>
-                <circle class="wwr-node" cx="733" cy="126.6" r="4"/>
-                <circle class="wwr-node" cx="758.4" cy="300.9" r="4"/>
+<h2 id="about">4. How It Works</h2>
+<dl>
+  <dt><b>Storage medium</b></dt>
+  <dd>4+2 systematic GF(2^8) Reed-Solomon UDP shards orbiting Iowa, Frankfurt, Tokyo, and Sydney over subsea fiber.</dd>
+  <dt><b>Stateless CPU</b></dt>
+  <dd>The local ALU executes compiled <tt>.orb</tt> bytecode strictly on stack memory and survives <tt>kill -9</tt> at any instant.</dd>
+  <dt><b>Zero-SSH upgrades</b></dt>
+  <dd>Route changes (<tt>hibernate</tt>/<tt>wake</tt>/<tt>reroute</tt>) and Golden Wave OTA updates travel in-band as HMAC-SHA256 signed packets.</dd>
+</dl>
 
-                <circle
-                  class="wwr-packet-halo"
-                  cx="260.2"
-                  cy="112.6"
-                  r="14"
-                />
+<hr>
+<p>
+  Trips around the world: <span class="counter" id="lap-odometer">0000000</span>
+  &nbsp;&nbsp;|&nbsp;&nbsp;
+  <tt>[ POWERED BY ORBIT ] [ 0 BYTES LOCAL RAM ] [ VIEWERS: <span id="st-viewers">0</span> ]</tt>
+</p>
 
-                <circle
-                  class="wwr-packet"
-                  cx="260.2"
-                  cy="112.6"
-                  r="6"
-                />
-              </svg>
+<script type="text/javascript">
+(function () {
+  var routes = document.querySelectorAll(".route");
+  var lens = [];
+  for (var i = 0; i < routes.length; i++) lens.push(routes[i].getTotalLength());
 
-              <span
-                class="wwr-map-city"
-                data-node="0"
-                style="left:28.92%; top:26.19%"
-              >
-                Iowa
-                <small>Mission Control</small>
-              </span>
+  var pkt = document.getElementById("pkt");
+  var btn = document.getElementById("follow-btn");
+  var statusLine = document.getElementById("status-line");
+  var places = ["Iowa", "Frankfurt", "Tokyo", "Sydney", "Iowa"];
 
-              <span
-                class="wwr-map-city"
-                data-node="1"
-                style="left:51.82%; top:21.14%"
-              >
-                Frankfurt
-                <small>Reflector</small>
-              </span>
+  var state = { alive: false, lap: 0, rttMs: 0, starDay1: 0, stars: 0, eccHeals: 0, killsSurvived: 0 };
+  var selectedAddr = "0x0001";
+  var selectedKey = "starDay1";
+  var slowMode = false;
+  var liveHop = 0;
+  var liveHopAt = performance.now();
 
-              <span
-                class="wwr-map-city"
-                data-node="2"
-                style="left:81.45%; top:29.43%"
-              >
-                Tokyo
-                <small>Reflector</small>
-              </span>
+  function setHopText(idx) {
+    var i = idx % 4;
+    document.getElementById("last-hop").textContent = places[i];
+    document.getElementById("next-hop").textContent = places[i + 1];
+  }
 
-              <span
-                class="wwr-map-city"
-                data-node="3"
-                style="left:84.27%; top:69.97%"
-              >
-                Sydney
-                <small>Reflector</small>
-              </span>
-            </div>
+  function movePkt(pt) {
+    pkt.setAttribute("cx", pt.x);
+    pkt.setAttribute("cy", pt.y);
+  }
 
-            <div class="wwr-map-footer">
-              <span>
-                <b class="wwr-key"></b>
-                Selected memory packet
-              </span>
-              <span class="wwr-playback-mode">Live interpolation</span>
-            </div>
-          </div>
+  function renderState(st) {
+    state = st;
+    var mode = !st.alive ? "FLATLINE / WAITING" : (st.orbitMode === "hibernating" ? "HIBERNATING (CLOUD)" : "ALIVE");
+    document.getElementById("mast").textContent = mode + " · " + (st.viewers || 0) + " viewers";
+    document.getElementById("st-alive").textContent = mode;
+    document.getElementById("st-rtt").textContent = st.rttMs ? (st.rttMs + " ms") : "-- ms";
+    document.getElementById("st-duty").textContent = Number(st.photonDutyPct || 0).toFixed(2) + "%";
+    document.getElementById("st-heals").textContent = st.eccHeals || 0;
+    document.getElementById("st-kills").textContent = st.killsSurvived || 0;
+    document.getElementById("st-viewers").textContent = st.viewers || 0;
 
-          <aside
-            class="wwr-inspector"
-            aria-label="Selected memory address"
-          >
-            <div class="wwr-inspector-heading">
-              ADDRESS INSPECTOR
-            </div>
+    document.getElementById("val-starDay1").textContent = st.starDay1 || 0;
+    document.getElementById("val-stars").textContent = st.stars || 0;
+    document.getElementById("val-eccHeals").textContent = st.eccHeals || 0;
+    document.getElementById("val-killsSurvived").textContent = st.killsSurvived || 0;
 
-            <div class="wwr-address">0x0001</div>
+    var lapStr = String(st.lap || 0);
+    while (lapStr.length < 7) lapStr = "0" + lapStr;
+    document.getElementById("lap-odometer").textContent = lapStr;
 
-            <dl>
-              <div>
-                <dt>Label</dt>
-                <dd class="wwr-label">Day 1 Star</dd>
-              </div>
-              <div>
-                <dt>Value</dt>
-                <dd class="wwr-value">0</dd>
-              </div>
-              <div>
-                <dt>Last seen</dt>
-                <dd class="wwr-last">Iowa</dd>
-              </div>
-              <div>
-                <dt>Completed laps</dt>
-                <dd class="wwr-laps">0</dd>
-              </div>
-              <div>
-                <dt>Next reflector</dt>
-                <dd class="wwr-next">Frankfurt</dd>
-              </div>
-            </dl>
+    var baseNames = ["Iowa (Home)", "Frankfurt", "Tokyo", "Sydney"];
+    for (var n = 0; n < 4; n++) {
+      var v = (st.nodeVersions && st.nodeVersions[n]) || 1;
+      document.getElementById("lbl-" + n).textContent = v > 1 ? (baseNames[n] + " v" + v) : baseNames[n];
+    }
 
-            <button type="button" class="wwr-follow">
-              Follow this byte →
-            </button>
-
-            <div class="wwr-replay-label">
-              One memory read, slowed down.
-            </div>
-          </aside>
-        </div>
-
-        <div class="wwr-status" aria-live="polite">
-          <span class="wwr-lamp" aria-hidden="true"></span>
-          <span class="wwr-status-text">
-            Waiting for live planetary heartbeat from ORBIT…
-          </span>
-        </div>
-      </section>
-
-      <section
-        class="wwr-directory"
-        id="wwr-addresses"
-        aria-label="Memory directory"
-      >
-        <h2>Memory directory</h2>
-
-        <span class="wwr-directory-hint">
-          Select a live orbiting address to inspect its journey.
-        </span>
-
-        <div class="wwr-cells">
-          <button
-            type="button"
-            data-key="starDay1"
-            data-address="0x0001"
-            data-label="Day 1 Star"
-            data-value="0"
-            aria-pressed="true"
-          >
-            <span>0x0001</span>
-            <b>0</b>
-          </button>
-
-          <button
-            type="button"
-            data-key="stars"
-            data-address="0x0008"
-            data-label="Stars ★"
-            data-value="0"
-            aria-pressed="false"
-          >
-            <span>0x0008</span>
-            <b>0</b>
-          </button>
-
-          <button
-            type="button"
-            data-key="eccHeals"
-            data-address="0x0010"
-            data-label="RS Heals"
-            data-value="0"
-            aria-pressed="false"
-          >
-            <span>0x0010</span>
-            <b>0</b>
-          </button>
-
-          <button
-            type="button"
-            data-key="killsSurvived"
-            data-address="0x0018"
-            data-label="kill -9s"
-            data-value="0"
-            aria-pressed="false"
-          >
-            <span>0x0018</span>
-            <b>0</b>
-          </button>
-        </div>
-      </section>
-
-      <footer class="wwr-footer">
-        <div class="wwr-badges">
-          <span>POWERED BY<br><b>ORBIT</b></span>
-          <span>LOCAL RAM<br><b>0 BYTES</b></span>
-          <span>MEMORY<br><b>IN TRANSIT</b></span>
-        </div>
-
-        <div class="wwr-lap-counter">
-          <span>Trips around the world</span>
-          <b>0 0 0 0 0 0 0</b>
-        </div>
-      </footer>
-    </div>
-  </main>
-
-  <script>
-    (() => {
-      "use strict";
-
-      const root = document.getElementById("wwram-observatory");
-      const $ = selector => root.querySelector(selector);
-      const $$ = selector => [...root.querySelectorAll(selector)];
-
-      const paths = $$(".wwr-route");
-      const pathLengths = paths.map(path => path.getTotalLength());
-
-      const packet = $(".wwr-packet");
-      const halo = $(".wwr-packet-halo");
-      const followButton = $(".wwr-follow");
-      const status = $(".wwr-status-text");
-      const lamp = $(".wwr-lamp");
-      const mastTel = $(".wwr-mast-telemetry");
-      const playbackMode = $(".wwr-playback-mode");
-      const routeMode = $(".wwr-route-mode");
-      const cells = $$("[data-address]");
-
-      const places = [
-        "Iowa",
-        "Frankfurt",
-        "Tokyo",
-        "Sydney",
-        "Iowa"
-      ];
-
-      const SLOW_DURATION_MS = 6000;
-
-      let selectedCell = cells[0];
-      let liveState = {
-        alive: false,
-        orbitMode: "active",
-        lap: 0,
-        rttMs: 0,
-        photonDutyPct: 99.96,
-        eccHeals: 0,
-        killsSurvived: 0,
-        stars: 0,
-        starDay1: 0,
-        viewers: 0,
-        nodeVersions: { 0: 1, 1: 1, 2: 1, 3: 1 },
-        recentLogs: []
-      };
-
-      let slowedReplay = false;
-      let liveHopIndex = 0;
-      let liveHopStart = performance.now();
-
-      function movePacket(point) {
-        for (const element of [packet, halo]) {
-          element.setAttribute("cx", point.x);
-          element.setAttribute("cy", point.y);
-        }
+    if (st.recentLogs && st.recentLogs.length) {
+      var lines = [];
+      for (var j = 0; j < Math.min(st.recentLogs.length, 15); j++) {
+        var l = st.recentLogs[j];
+        lines.push("[" + new Date(l.ts).toLocaleTimeString() + "] " + l.text);
       }
+      document.getElementById("logbox").textContent = lines.join("\n");
+    }
 
-      function moveToOrigin() {
-        movePacket(paths[0].getPointAtLength(0));
+    if (!slowMode) {
+      statusLine.textContent = st.alive
+        ? ("Inspecting " + selectedAddr + " = " + (st[selectedKey] || 0) + " (lap #" + st.lap + ", " + st.rttMs + " ms RTT)")
+        : "Waiting for live planetary heartbeat...";
+    }
+  }
+
+  var links = document.querySelectorAll(".cell-pick");
+  for (var k = 0; k < links.length; k++) {
+    links[k].addEventListener("click", function (e) {
+      e.preventDefault();
+      if (slowMode) return;
+      selectedAddr = this.getAttribute("data-addr");
+      selectedKey = this.getAttribute("data-key");
+      statusLine.textContent = "Selected " + selectedAddr + " = " + (state[selectedKey] || 0) + ". Press Follow to trace one lap.";
+    });
+  }
+
+  btn.addEventListener("click", function () {
+    if (slowMode) return;
+    slowMode = true;
+    btn.disabled = true;
+    statusLine.textContent = "CPU stalled waiting for " + selectedAddr + " to circle Earth...";
+    var start = performance.now();
+
+    function stepSlow(now) {
+      var p = Math.min((now - start) / 6000, 1);
+      var hop = Math.min(Math.floor(p * 4), 3);
+      var hp = p === 1 ? 1 : (p * 4 - hop);
+      setHopText(hop);
+      movePkt(routes[hop].getPointAtLength(lens[hop] * hp));
+      if (p < 1) {
+        requestAnimationFrame(stepSlow);
+      } else {
+        slowMode = false;
+        btn.disabled = false;
+        setHopText(0);
+        statusLine.textContent = "Read complete: " + selectedAddr + " -> " + (state[selectedKey] || 0) + " (real RTT: " + (state.rttMs || "--") + " ms)";
       }
+    }
+    requestAnimationFrame(stepSlow);
+  });
 
-      function setControlsDisabled(disabled) {
-        followButton.disabled = disabled;
-        for (const cell of cells) {
-          cell.disabled = disabled;
-        }
+  function stepLive(now) {
+    if (!slowMode && state.alive) {
+      var legMs = Math.max(80, (state.rttMs || 320) / 4);
+      var t = Math.min((now - liveHopAt) / legMs, 1);
+      movePkt(routes[liveHop].getPointAtLength(lens[liveHop] * t));
+    }
+    requestAnimationFrame(stepLive);
+  }
+  requestAnimationFrame(stepLive);
+
+  if (window.EventSource) {
+    var es = new EventSource("/events");
+    es.addEventListener("snapshot", function (e) { renderState(JSON.parse(e.data)); });
+    es.addEventListener("batch", function (e) {
+      var arr = JSON.parse(e.data);
+      for (var m = 0; m < arr.length; m++) {
+        if (arr[m].t === "hb") { liveHop = 0; liveHopAt = performance.now(); if (!slowMode) setHopText(0); }
+        else if (arr[m].t === "hop" || arr[m].t === "ota") { liveHop = (arr[m].f || 0) % 4; liveHopAt = performance.now(); if (!slowMode) setHopText(liveHop); }
       }
-
-      function updateHop(index) {
-        const clamped = Math.max(0, Math.min(index, places.length - 2));
-        $(".wwr-last").textContent = places[clamped];
-        $(".wwr-next").textContent = places[clamped + 1];
-      }
-
-      function updateLapCounter(laps) {
-        $(".wwr-laps").textContent = Number(laps || 0).toLocaleString("en-US");
-        $(".wwr-lap-counter b").textContent = String(laps || 0)
-          .padStart(7, "0")
-          .split("")
-          .join(" ");
-      }
-
-      function applyLiveSnapshot(st) {
-        liveState = st;
-
-        // Masthead live telemetry summary
-        const modeLabel = !st.alive
-          ? "WAITING FOR HEARTBEAT"
-          : (st.orbitMode === "hibernating" ? "HIBERNATING (CLOUD ORBIT)" : "LIVE HEARTBEAT");
-        mastTel.textContent = `${modeLabel} · ${st.viewers || 0} viewers`;
-        routeMode.textContent = st.orbitMode === "hibernating"
-          ? "CLOUD HIBERNATION"
-          : "LIVE SUBSEA ROUTE";
-
-        // Machine strip
-        $(".wwr-duty").textContent = `${Number(st.photonDutyPct || 0).toFixed(2)}%`;
-        $(".wwr-rtt").textContent = st.rttMs ? `${st.rttMs} ms` : "-- ms";
-        $(".wwr-heals").textContent = Number(st.eccHeals || 0).toLocaleString("en-US");
-
-        // Update directory cells with real orbiting values
-        for (const cell of cells) {
-          const key = cell.dataset.key;
-          const val = st[key] ?? 0;
-          cell.dataset.value = String(val);
-          cell.querySelector("b").textContent = Number(val).toLocaleString("en-US");
-        }
-
-        // Update node OTA version annotations subtly
-        for (const cityEl of $$(".wwr-map-city")) {
-          const id = cityEl.dataset.node;
-          const ver = (st.nodeVersions && st.nodeVersions[id]) || 1;
-          const small = cityEl.querySelector("small");
-          if (small) {
-            const base = id === "0" ? "Mission Control" : "Reflector";
-            small.textContent = ver > 1 ? `${base} · v${ver}` : base;
-          }
-        }
-
-        // Update inspector & lap counter
-        $(".wwr-value").textContent = Number(selectedCell.dataset.value || 0).toLocaleString("en-US");
-        updateLapCounter(st.lap);
-
-        if (!slowedReplay) {
-          lamp.style.background = !st.alive
-            ? "#a83232"
-            : (st.orbitMode === "hibernating" ? "#bb852e" : "#43844a");
-
-          const latestLog = st.recentLogs && st.recentLogs[0] ? st.recentLogs[0].text : null;
-          if (!st.alive) {
-            status.textContent = latestLog || "No planetary heartbeat detected yet. Start ORBIT and run `orbit ignite`.";
-          } else {
-            status.textContent = latestLog
-              ? `Live · ${latestLog}`
-              : `Orbit alive: lap #${st.lap}, round trip ${st.rttMs} ms, 0 bytes local RAM.`;
-          }
-        }
-      }
-
-      function selectAddress(cell) {
-        if (slowedReplay) return;
-        selectedCell = cell;
-
-        for (const other of cells) {
-          other.setAttribute("aria-pressed", String(other === cell));
-        }
-
-        $(".wwr-address").textContent = cell.dataset.address;
-        $(".wwr-label").textContent = cell.dataset.label;
-        $(".wwr-value").textContent = Number(cell.dataset.value || 0).toLocaleString("en-US");
-        followButton.textContent = "Follow this byte →";
-
-        status.textContent =
-          `Selected ${cell.dataset.address} (${cell.dataset.label} = ${cell.dataset.value}). ` +
-          "Click “Follow this byte” to watch one slowed-down orbital read.";
-      }
-
-      function finishRead() {
-        updateHop(0);
-        const rttText = liveState.rttMs ? `${liveState.rttMs} ms` : "live RTT";
-        status.textContent =
-          `Memory returned: ${selectedCell.dataset.address} → ${selectedCell.dataset.value}. ` +
-          `CPU read complete. Observed round trip: ${rttText}.`;
-
-        lamp.style.background = liveState.alive ? "#43844a" : "#a83232";
-        followButton.textContent = "Follow another lap →";
-        playbackMode.textContent = "Live interpolation";
-
-        slowedReplay = false;
-        setControlsDisabled(false);
-      }
-
-      function followByte() {
-        if (slowedReplay) return;
-
-        slowedReplay = true;
-        setControlsDisabled(true);
-
-        followButton.textContent = "Waiting for memory…";
-        playbackMode.textContent = "Slowed playback (6 s)";
-        lamp.style.background = "#bb852e";
-
-        status.textContent =
-          `Waiting for address ${selectedCell.dataset.address} to return. ` +
-          "CPU read is stalled.";
-
-        const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-        if (reducedMotion) {
-          moveToOrigin();
-          finishRead();
-          return;
-        }
-
-        const start = performance.now();
-        const hopCount = paths.length;
-        let previousHop = -1;
-
-        function animateSlow(now) {
-          const progress = Math.min((now - start) / SLOW_DURATION_MS, 1);
-          const hop = Math.min(Math.floor(progress * hopCount), hopCount - 1);
-          const hopProgress = progress === 1 ? 1 : progress * hopCount - hop;
-
-          if (hop !== previousHop) {
-            previousHop = hop;
-            updateHop(hop);
-          }
-
-          const point = paths[hop].getPointAtLength(pathLengths[hop] * hopProgress);
-          movePacket(point);
-
-          if (progress < 1) {
-            requestAnimationFrame(animateSlow);
-          } else {
-            finishRead();
-          }
-        }
-
-        requestAnimationFrame(animateSlow);
-      }
-
-      // Live ambient packet interpolation driven by real SSE hop events
-      function animateLive(now) {
-        if (!slowedReplay && liveState.alive) {
-          const hopDuration = Math.max(80, (liveState.rttMs || 320) / paths.length);
-          const t = Math.min((now - liveHopStart) / hopDuration, 1);
-          const hop = liveHopIndex % paths.length;
-          const point = paths[hop].getPointAtLength(pathLengths[hop] * t);
-          movePacket(point);
-        }
-        requestAnimationFrame(animateLive);
-      }
-
-      // Connect to ORBIT Mission Control read-only SSE stream
-      if (typeof EventSource !== "undefined") {
-        const es = new EventSource("/events");
-        es.addEventListener("snapshot", (e) => {
-          applyLiveSnapshot(JSON.parse(e.data));
-        });
-        es.addEventListener("batch", (e) => {
-          const events = JSON.parse(e.data);
-          for (const ev of events) {
-            if (ev.t === "hop" || ev.t === "ota") {
-              liveHopIndex = Number(ev.f || 0) % paths.length;
-              liveHopStart = performance.now();
-              if (!slowedReplay) updateHop(liveHopIndex);
-            } else if (ev.t === "hb") {
-              liveHopIndex = 0;
-              liveHopStart = performance.now();
-              if (!slowedReplay) updateHop(0);
-            }
-          }
-        });
-        es.onerror = () => {
-          mastTel.textContent = "Reconnecting to live telemetry…";
-        };
-      }
-
-      for (const cell of cells) {
-        cell.addEventListener("click", () => selectAddress(cell));
-      }
-      followButton.addEventListener("click", followByte);
-
-      moveToOrigin();
-      requestAnimationFrame(animateLive);
-    })();
-  </script>
+    });
+  }
+})();
+</script>
 </body>
 </html>
