@@ -102,6 +102,7 @@ struct AluRuntime {
     last_confirmed_star_mask: u32,
     chunk_carry: Option<ChunkCarry>,
     pending_web_hits: u64,
+    last_seen_web_hits: u64,
     pending_guestbook_entry: Option<(GuestbookEntry, Instant)>,
     pending_route_splice: Option<(u16, u8, [RouteHop; MAX_HOPS], Instant)>,
     last_ctrl_nonce: u64,
@@ -116,6 +117,7 @@ impl Default for AluRuntime {
             last_confirmed_star_mask: 0,
             chunk_carry: None,
             pending_web_hits: 0,
+            last_seen_web_hits: 0,
             pending_guestbook_entry: None,
             pending_route_splice: None,
             last_ctrl_nonce: 0,
@@ -429,10 +431,17 @@ fn process_web_stripe(
     let Some(mut chunk) = WebAssetChunk::decode(stripe_buf) else {
         return;
     };
-    if chunk.asset_id == ASSET_INDEX_HTML && chunk.chunk_idx == 0 && rt.pending_web_hits > 0 {
-        chunk.visitor_hits = chunk.visitor_hits.saturating_add(rt.pending_web_hits);
+    if chunk.asset_id == ASSET_INDEX_HTML && chunk.chunk_idx == 0 {
+        let synced = chunk
+            .visitor_hits
+            .max(rt.last_seen_web_hits)
+            .saturating_add(rt.pending_web_hits);
         rt.pending_web_hits = 0;
-        let _ = chunk.encode(stripe_buf);
+        rt.last_seen_web_hits = synced;
+        if synced != chunk.visitor_hits {
+            chunk.visitor_hits = synced;
+            let _ = chunk.encode(stripe_buf);
+        }
     }
 
     let now = now_ms();

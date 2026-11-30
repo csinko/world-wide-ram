@@ -155,7 +155,7 @@ function handleWebWaveDatagram(msg) {
   state.webRingAlive = true;
   state.lastWebWaveTs = Date.now();
   if (assetId === 0 && chunkIdx === 0) {
-    state.visitorHits = visitorHits;
+    state.visitorHits = Math.max(state.visitorHits, visitorHits);
   }
 
   // Strictly zero cache: only reassemble this wave if at least one HTTP client is waiting!
