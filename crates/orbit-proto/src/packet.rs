@@ -26,8 +26,12 @@ pub const HEADER_SIZE: usize = 112;
 
 /// Ring 0 carries the permanent 25-day heartbeat and solved-star archive.
 pub const RING_HEARTBEAT: u16 = 0;
-/// Rings 1..=65535 carry ephemeral daily puzzle workspaces.
+/// Ring 1 carries the active daily puzzle workspace.
 pub const RING_WORKSPACE_BASE: u16 = 1;
+/// Ring 2 carries gzipped HTTP assets (index.html, RFC-0001.txt, orbit.1) and the hit counter.
+pub const RING_WEB_CONTENT: u16 = 2;
+/// Ring 3 carries the 16-entry circular 1994 guestbook (zero database, zero disk).
+pub const RING_GUESTBOOK: u16 = 3;
 
 /// Standard 4+2 Reed-Solomon stripe geometry used across the planetary ring.
 pub const DEFAULT_SHARD_LEN: usize = 512;

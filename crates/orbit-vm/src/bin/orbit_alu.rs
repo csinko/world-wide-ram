@@ -7,9 +7,11 @@
 //! Reed-Solomon heals on the next arrival.
 
 use orbit_proto::{
-    encode_stripe, reconstruct_stripe, ControlAction, ControlPayload, HeartbeatPayload,
-    OrbitPacket, OtaWavePayload, PacketKind, RouteHop, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
-    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_HEARTBEAT,
+    encode_stripe, reconstruct_stripe, verify_hmac_sha256, ControlAction, ControlPayload,
+    GuestbookEntry, GuestbookStripe, HeartbeatPayload, OrbitPacket, OtaWavePayload, PacketKind,
+    RouteHop, WebAssetChunk, ASSET_INDEX_HTML, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
+    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_GUESTBOOK,
+    RING_HEARTBEAT, RING_WEB_CONTENT,
 };
 use orbit_vm::execute_workspace_stripe;
 use std::env;
@@ -17,7 +19,7 @@ use std::fmt::Write;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TRANSIENT_SLOTS: usize = 8;
+const TRANSIENT_SLOTS: usize = 32;
 const STRIPE_TIMEOUT: Duration = Duration::from_millis(450);
 
 struct AluConfig {
@@ -99,6 +101,8 @@ struct AluRuntime {
     transient_star_handoff: Option<(u8, i64, Instant)>,
     last_confirmed_star_mask: u32,
     chunk_carry: Option<ChunkCarry>,
+    pending_web_hits: u64,
+    pending_guestbook_entry: Option<(GuestbookEntry, Instant)>,
     pending_route_splice: Option<(u16, u8, [RouteHop; MAX_HOPS], Instant)>,
     last_ctrl_nonce: u64,
 }
@@ -106,11 +110,13 @@ struct AluRuntime {
 impl Default for AluRuntime {
     fn default() -> Self {
         Self {
-            slots: Default::default(),
+            slots: std::array::from_fn(|_| TransientStripe::default()),
             kill_notice_pending: 1,
             transient_star_handoff: None,
             last_confirmed_star_mask: 0,
             chunk_carry: None,
+            pending_web_hits: 0,
+            pending_guestbook_entry: None,
             pending_route_splice: None,
             last_ctrl_nonce: 0,
         }
@@ -132,6 +138,11 @@ impl AluRuntime {
         if let Some(ref cc) = self.chunk_carry {
             if now >= cc.expires_at {
                 self.chunk_carry = None;
+            }
+        }
+        if let Some((_, exp)) = self.pending_guestbook_entry {
+            if now >= exp {
+                self.pending_guestbook_entry = None;
             }
         }
         if let Some((_, _, _, exp)) = self.pending_route_splice {
@@ -208,6 +219,17 @@ fn main() {
 
         let start = Instant::now();
         rt.expire_transient_state(start);
+
+        // Authenticated Mission Control impulses for Ring 2 hit counter and Ring 3 guestbook.
+        if n >= 8 && &rx_buf[0..4] == b"HIT1" {
+            let delta = u32::from_be_bytes([rx_buf[4], rx_buf[5], rx_buf[6], rx_buf[7]]) as u64;
+            rt.pending_web_hits = rt.pending_web_hits.saturating_add(delta.min(100_000));
+            continue;
+        }
+        if n >= 38 && &rx_buf[0..4] == b"GBKW" {
+            handle_guestbook_write(&cfg, &mut rt, &rx_buf[..n]);
+            continue;
+        }
 
         let Some(pkt) = OrbitPacket::decode(&rx_buf[..n]) else {
             continue;
@@ -360,8 +382,115 @@ fn handle_stripe_shard(
             start,
             tx_buf,
         );
+    } else if tmpl.ring_id == RING_WEB_CONTENT {
+        process_web_stripe(sock, cfg, rt, &tmpl, &mut stripe_buf, k, m, healed, tx_buf);
+    } else if tmpl.ring_id == RING_GUESTBOOK {
+        process_guestbook_stripe(sock, cfg, rt, &tmpl, &mut stripe_buf, k, m, healed, tx_buf);
     } else {
         process_workspace_stripe(sock, cfg, rt, &tmpl, &mut stripe_buf, k, m, healed, tx_buf);
+    }
+}
+
+/// Format of signed Mission Control -> ALU guestbook impulse:
+/// `b"GBKW" (4) || name_len (1) || msg_len (1) || name || msg || hmac_sha256 (32)`
+fn handle_guestbook_write(cfg: &AluConfig, rt: &mut AluRuntime, buf: &[u8]) {
+    let nlen = buf[4] as usize;
+    let mlen = buf[5] as usize;
+    let body_end = 6 + nlen + mlen;
+    if buf.len() < body_end + 32 {
+        return;
+    }
+    let mac: &[u8; 32] = match buf[body_end..body_end + 32].try_into() {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    if !verify_hmac_sha256(cfg.ota_secret.as_bytes(), &buf[0..body_end], mac) {
+        return;
+    }
+    let raw_name = &buf[6..6 + nlen];
+    let raw_msg = &buf[6 + nlen..body_end];
+    if let Some(entry) = GuestbookEntry::sanitized(now_ms(), 0, raw_name, raw_msg) {
+        rt.pending_guestbook_entry = Some((entry, Instant::now() + Duration::from_millis(1200)));
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_web_stripe(
+    sock: &UdpSocket,
+    cfg: &AluConfig,
+    rt: &mut AluRuntime,
+    tmpl: &OrbitPacket,
+    stripe_buf: &mut [u8; DEFAULT_STRIPE_LEN],
+    k: usize,
+    m: usize,
+    healed: usize,
+    tx_buf: &mut [u8; 2048],
+) {
+    let Some(mut chunk) = WebAssetChunk::decode(stripe_buf) else {
+        return;
+    };
+    if chunk.asset_id == ASSET_INDEX_HTML && chunk.chunk_idx == 0 && rt.pending_web_hits > 0 {
+        chunk.visitor_hits = chunk.visitor_hits.saturating_add(rt.pending_web_hits);
+        rt.pending_web_hits = 0;
+        let _ = chunk.encode(stripe_buf);
+    }
+
+    let now = now_ms();
+    let lap = tmpl.lap + 1;
+    retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
+
+    // Emit the passing wave chunk to Mission Control (`WWWB` binary datagram, zero local cache).
+    if let Some(tel) = cfg.tel_addr {
+        let dlen = chunk.data_len as usize;
+        let mut frame = [0u8; 27 + 1024];
+        frame[0..4].copy_from_slice(b"WWWB");
+        frame[4..12].copy_from_slice(&lap.to_be_bytes());
+        frame[12] = healed.min(255) as u8;
+        frame[13] = chunk.asset_id;
+        frame[14] = chunk.chunk_idx;
+        frame[15] = chunk.total_chunks;
+        frame[16] = u8::from(chunk.is_gzip);
+        frame[17..25].copy_from_slice(&chunk.visitor_hits.to_be_bytes());
+        frame[25..27].copy_from_slice(&chunk.data_len.to_be_bytes());
+        frame[27..27 + dlen].copy_from_slice(&chunk.data[..dlen]);
+        let _ = sock.send_to(&frame[..27 + dlen], tel);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_guestbook_stripe(
+    sock: &UdpSocket,
+    cfg: &AluConfig,
+    rt: &mut AluRuntime,
+    tmpl: &OrbitPacket,
+    stripe_buf: &mut [u8; DEFAULT_STRIPE_LEN],
+    k: usize,
+    m: usize,
+    healed: usize,
+    tx_buf: &mut [u8; 2048],
+) {
+    let Some(mut gb) = GuestbookStripe::decode(stripe_buf) else {
+        return;
+    };
+    let lap = tmpl.lap + 1;
+    if let Some((mut entry, _)) = rt.pending_guestbook_entry.take() {
+        entry.lap_signed = lap;
+        gb.push(entry);
+        let _ = gb.encode(stripe_buf);
+    }
+
+    let now = now_ms();
+    retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
+
+    // Emit the passing Ring 3 guestbook wave to Mission Control (`WWGB` binary datagram).
+    if let Some(tel) = cfg.tel_addr {
+        let mut frame = [0u8; 13 + 1040];
+        frame[0..4].copy_from_slice(b"WWGB");
+        frame[4..12].copy_from_slice(&lap.to_be_bytes());
+        frame[12] = healed.min(255) as u8;
+        if let Some(len) = gb.encode(&mut frame[13..]) {
+            let _ = sock.send_to(&frame[..13 + len], tel);
+        }
     }
 }
 

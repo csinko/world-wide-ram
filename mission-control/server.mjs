@@ -1,25 +1,22 @@
 #!/usr/bin/env node
 /**
- * World Wide RAM — Passive Read-Only Mission Control Fan-Out Server.
+ * World Wide RAM — Zero-Disk, Zero-Cache Ocean HTTP Gateway & Telemetry Server.
  *
- * Listens for fire-and-forget UDP telemetry JSON on :9900 and serves the
- * public observatory on :8080. Strictly read-only: never writes back to
- * the planetary ring or stores backup memory.
+ * Notice: `node:fs` is not even imported. This process holds ZERO copies of
+ * index.html, RFC-0001.txt, orbit.1, or the guestbook on disk or in local RAM.
  *
- * Viewer-scale safeguards:
- *   - Coalesces telemetry bursts into one pre-serialized Buffer at 10 Hz.
- *   - Drops slow SSE consumers when socket backlog exceeds 64 KB.
- *   - Enforces ORBIT_MAX_CLIENTS (default 20,000) with CDN-cacheable /api/state.
- *   - Exposes /healthz, /readyz, and Prometheus /metrics.
+ * - GET /, /RFC-0001.txt, /orbit.1 wait for the next passing Ring 2 ocean wave
+ *   (`WWWB` datagrams from orbit-alu), coalesce all concurrent requests onto
+ *   that single wave, emit real X-WWRAM-* headers, and discard the bytes.
+ * - If Ring 2 stops circulating (>2.5s), HTTP returns 503 Service Evaporated.
+ * - GET/POST /guestbook read and sign the 16-entry circular Ring 3 guestbook
+ *   (`WWGB` waves, HMAC-SHA256 authenticated writes, 12-char name / 32-char msg).
  */
 
+import crypto from "node:crypto";
 import dgram from "node:dgram";
-import fs from "node:fs";
 import http from "node:http";
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+import zlib from "node:zlib";
 
 const UDP_PORT = Number(process.env.ORBIT_TEL_PORT || 9900);
 const UDP_BIND = process.env.ORBIT_TEL_BIND || "0.0.0.0";
@@ -27,17 +24,39 @@ const HTTP_PORT = Number(process.env.ORBIT_HTTP_PORT || 8080);
 const MAX_CLIENTS = Number(process.env.ORBIT_MAX_CLIENTS || 20000);
 const MAX_BACKPRESSURE_BYTES = 65536;
 const FLATLINE_TIMEOUT_MS = 2500;
+const WAVE_TIMEOUT_MS = 2500;
+const GUESTBOOK_COOLDOWN_MS = 10000;
+
+const ALU_ADDR_RAW = process.env.ORBIT_HOME || "127.0.0.1:9000";
+const [ALU_HOST, ALU_PORT_STR] = ALU_ADDR_RAW.split(":");
+const ALU_PORT = Number(ALU_PORT_STR || 9000);
+const ORBIT_SECRET = process.env.ORBIT_SECRET || "orbit-day0-dev-secret";
+
+const ASSET_CONTENT_TYPES = {
+  0: "text/html; charset=utf-8",
+  1: "text/plain; charset=utf-8",
+  2: "text/plain; charset=utf-8",
+};
 
 const clients = new Set();
 let pendingPulses = [];
+let pendingHitDelta = 0;
 let cachedStateBuf = Buffer.from("{}");
 let cachedSnapshotSseBuf = Buffer.from("event: snapshot\ndata: {}\n\n");
 
+// Pending HTTP requests waiting for the next passing Ring 2 or Ring 3 ocean wave.
+const waitingAssets = { 0: [], 1: [], 2: [] };
+const inflightWaves = { 0: null, 1: null, 2: null };
+const waitingGuestbook = [];
+const ipCooldown = new Map();
+
 const state = {
   alive: false,
+  webRingAlive: false,
   orbitMode: "active",
   activeHops: [0, 1, 2, 3],
   lastHeartbeatTs: 0,
+  lastWebWaveTs: 0,
   bornMs: 0,
   lap: 0,
   rttMs: 0,
@@ -51,6 +70,9 @@ const state = {
   activeDay: 0,
   starDay1: 0,
   starsArr: new Array(25).fill(0),
+  visitorHits: 0,
+  guestbookTotal: 0,
+  guestbookEntries: [],
   regHex: "00000000000000000000000000000000",
   viewers: 0,
   nodeVersions: { 0: 1, 1: 1, 2: 1, 3: 1 },
@@ -78,7 +100,7 @@ function broadcastBuffer(buf) {
       try {
         res.destroy();
       } catch {
-        // Ignore errors when tearing down a stalled socket.
+        // Ignore teardown errors on stalled sockets.
       }
       continue;
     }
@@ -86,6 +108,172 @@ function broadcastBuffer(buf) {
       res.write(buf);
     } catch {
       clients.delete(res);
+    }
+  }
+}
+
+function parseGuestbookStripe(buf) {
+  if (buf.length < 1040 || buf.subarray(0, 4).toString("ascii") !== "GBK0") {
+    return null;
+  }
+  const totalEntries = buf.readUInt32BE(4);
+  const headIdx = buf[8];
+  const count = Math.min(buf[9], 16);
+  const entries = [];
+
+  // Emit newest-first by walking backwards from headIdx.
+  for (let i = 0; i < count; i++) {
+    const slot = (headIdx - 1 - i + 16 * 4) % 16;
+    const off = 16 + slot * 64;
+    const tsMs = Number(buf.readBigUInt64BE(off));
+    const lapSigned = Number(buf.readBigUInt64BE(off + 8));
+    const nameLen = Math.min(buf[off + 16], 12);
+    const msgLen = Math.min(buf[off + 17], 32);
+    const name = buf.subarray(off + 20, off + 20 + nameLen).toString("ascii");
+    const msg = buf.subarray(off + 32, off + 32 + msgLen).toString("ascii");
+    if (nameLen > 0 && msgLen > 0) {
+      entries.push({ tsMs, lapSigned, name, msg });
+    }
+  }
+  return { totalEntries, entries };
+}
+
+function handleWebWaveDatagram(msg) {
+  if (msg.length < 27) return;
+  const lap = Number(msg.readBigUInt64BE(4));
+  const healed = msg[12];
+  const assetId = msg[13];
+  const chunkIdx = msg[14];
+  const totalChunks = msg[15];
+  const isGzip = msg[16] !== 0;
+  const visitorHits = Number(msg.readBigUInt64BE(17));
+  const dataLen = msg.readUInt16BE(25);
+  if (msg.length < 27 + dataLen || !(assetId in waitingAssets) || totalChunks === 0) {
+    return;
+  }
+
+  state.webRingAlive = true;
+  state.lastWebWaveTs = Date.now();
+  if (assetId === 0 && chunkIdx === 0) {
+    state.visitorHits = visitorHits;
+  }
+
+  // Strictly zero cache: only reassemble this wave if at least one HTTP client is waiting!
+  const waiters = waitingAssets[assetId];
+  if (waiters.length === 0) {
+    inflightWaves[assetId] = null;
+    return;
+  }
+
+  let wave = inflightWaves[assetId];
+  if (!wave || wave.totalChunks !== totalChunks || Date.now() - wave.startedAt > 1200) {
+    wave = {
+      totalChunks,
+      isGzip,
+      lap,
+      healed: 0,
+      visitorHits: state.visitorHits,
+      received: 0,
+      chunks: new Array(totalChunks).fill(null),
+      startedAt: Date.now(),
+    };
+    inflightWaves[assetId] = wave;
+  }
+
+  if (chunkIdx < totalChunks && wave.chunks[chunkIdx] === null) {
+    wave.chunks[chunkIdx] = Buffer.from(msg.subarray(27, 27 + dataLen));
+    wave.received += 1;
+    wave.healed += healed;
+    wave.lap = Math.max(wave.lap, lap);
+    if (assetId === 0 && chunkIdx === 0) {
+      wave.visitorHits = visitorHits;
+    }
+  }
+
+  if (wave.received === wave.totalChunks) {
+    // Full asset arrived from the ocean -> flush to all coalesced HTTP waiters and wipe immediately!
+    const rawBuf = Buffer.concat(wave.chunks);
+    const waveLap = wave.lap;
+    const waveHealed = wave.healed;
+    const waveIsGzip = wave.isGzip;
+    const waveHits = wave.visitorHits || state.visitorHits;
+    inflightWaves[assetId] = null;
+
+    const batch = waitingAssets[assetId].splice(0, waiters.length);
+    let plainBuf = null;
+    const now = Date.now();
+
+    for (const w of batch) {
+      if (w.res.destroyed || w.res.writableEnded) continue;
+      const waitMs = Math.max(1, now - w.startedAt);
+      const headers = {
+        "Content-Type": ASSET_CONTENT_TYPES[assetId],
+        "Cache-Control": "no-store",
+        "X-WWRAM-Ring": "2",
+        "X-WWRAM-Lap": String(waveLap),
+        "X-WWRAM-Wait-Ms": String(waitMs),
+        "X-WWRAM-Healed-Shards": String(waveHealed),
+        "X-WWRAM-Visitor-Hits": String(waveHits),
+        "X-WWRAM-Local-Disk-Bytes": "0",
+      };
+
+      if (waveIsGzip && w.acceptsGzip) {
+        headers["Content-Encoding"] = "gzip";
+        w.res.writeHead(200, headers);
+        w.res.end(rawBuf);
+      } else if (waveIsGzip) {
+        if (!plainBuf) {
+          try {
+            plainBuf = zlib.gunzipSync(rawBuf);
+          } catch {
+            plainBuf = rawBuf;
+          }
+        }
+        w.res.writeHead(200, headers);
+        w.res.end(plainBuf);
+      } else {
+        w.res.writeHead(200, headers);
+        w.res.end(rawBuf);
+      }
+    }
+  }
+}
+
+function handleGuestbookWaveDatagram(msg) {
+  if (msg.length < 13 + 1040) return;
+  const lap = Number(msg.readBigUInt64BE(4));
+  const healed = msg[12];
+  const parsed = parseGuestbookStripe(msg.subarray(13, 13 + 1040));
+  if (!parsed) return;
+
+  state.guestbookTotal = parsed.totalEntries;
+  state.guestbookEntries = parsed.entries;
+
+  if (waitingGuestbook.length > 0) {
+    const batch = waitingGuestbook.splice(0, waitingGuestbook.length);
+    const body = Buffer.from(
+      JSON.stringify({
+        ring: 3,
+        lap,
+        healed,
+        totalEntries: parsed.totalEntries,
+        entries: parsed.entries,
+      }),
+    );
+    const now = Date.now();
+    for (const w of batch) {
+      if (w.res.destroyed || w.res.writableEnded) continue;
+      w.res.writeHead(200, {
+        "Content-Type": "application/json",
+        "Cache-Control": "no-store",
+        "Access-Control-Allow-Origin": "*",
+        "X-WWRAM-Ring": "3",
+        "X-WWRAM-Lap": String(lap),
+        "X-WWRAM-Wait-Ms": String(Math.max(1, now - w.startedAt)),
+        "X-WWRAM-Healed-Shards": String(healed),
+        "X-WWRAM-Local-Disk-Bytes": "0",
+      });
+      w.res.end(body);
     }
   }
 }
@@ -146,7 +334,7 @@ function handleTelemetryEvent(ev) {
       break;
 
     case "ring_aborted":
-      pushLog(`Workspace Ring ${ev.ring_id} aborted at ${ev.region.toUpperCase()}`, "kill");
+      pushLog(`Ring ${ev.ring_id} aborted at ${ev.region.toUpperCase()}`, "kill");
       break;
 
     case "packet_dropped":
@@ -186,6 +374,7 @@ function handleTelemetryEvent(ev) {
 function renderMetrics() {
   return [
     `orbit_heartbeat_alive ${state.alive ? 1 : 0}`,
+    `orbit_web_ring_alive ${state.webRingAlive ? 1 : 0}`,
     `orbit_laps_total ${state.lap}`,
     `orbit_rtt_ms ${state.rttMs}`,
     `orbit_dwell_us ${state.dwellUs}`,
@@ -193,13 +382,52 @@ function renderMetrics() {
     `orbit_ecc_heals_total ${state.eccHeals}`,
     `orbit_alu_kills_survived_total ${state.killsSurvived}`,
     `orbit_stars_count ${state.stars}`,
+    `orbit_visitor_hits_total ${state.visitorHits}`,
+    `orbit_guestbook_entries_total ${state.guestbookTotal}`,
     `orbit_viewers_connected ${clients.size}`,
   ].join("\n") + "\n";
 }
 
-// Passive UDP telemetry tap
+function sanitizeGuestbookInput(rawName, rawMsg) {
+  const name = String(rawName || "")
+    .replace(/[^A-Za-z0-9_-]/g, "")
+    .slice(0, 12);
+  const msg = String(rawMsg || "")
+    .replace(/[^\x20-\x7E]/g, "")
+    .replace(/[<>"'\\]/g, "")
+    .trim()
+    .slice(0, 32);
+  if (!name || !msg) return null;
+  return { name, msg };
+}
+
+function sendSignedGuestbookWrite(name, msg) {
+  const nameBuf = Buffer.from(name, "ascii");
+  const msgBuf = Buffer.from(msg, "ascii");
+  const body = Buffer.alloc(6 + nameBuf.length + msgBuf.length);
+  body.write("GBKW", 0, "ascii");
+  body[4] = nameBuf.length;
+  body[5] = msgBuf.length;
+  nameBuf.copy(body, 6);
+  msgBuf.copy(body, 6 + nameBuf.length);
+  const mac = crypto.createHmac("sha256", ORBIT_SECRET).update(body).digest();
+  udp.send(Buffer.concat([body, mac]), ALU_PORT, ALU_HOST);
+}
+
+// UDP socket receiving JSON telemetry + WWWB (Ring 2) + WWGB (Ring 3) ocean waves
 const udp = dgram.createSocket("udp4");
 udp.on("message", (msg) => {
+  if (msg.length >= 4) {
+    const tag = msg.subarray(0, 4).toString("ascii");
+    if (tag === "WWWB") {
+      handleWebWaveDatagram(msg);
+      return;
+    }
+    if (tag === "WWGB") {
+      handleGuestbookWaveDatagram(msg);
+      return;
+    }
+  }
   try {
     handleTelemetryEvent(JSON.parse(msg.toString("utf8")));
   } catch {
@@ -207,24 +435,70 @@ udp.on("message", (msg) => {
   }
 });
 udp.bind(UDP_PORT, UDP_BIND, () => {
-  console.log(`[mission-control] passive UDP tap on ${UDP_BIND}:${UDP_PORT}`);
+  console.log(`[mission-control] zero-disk UDP wave tap on ${UDP_BIND}:${UDP_PORT}`);
 });
 
-// 10 Hz coalesced pulse fan-out (single Buffer shared across all viewers)
+// 10 Hz coalesced pulse fan-out + hit-counter flush + wave timeout sweep
 setInterval(() => {
-  if (pendingPulses.length === 0) return;
-  const batch = pendingPulses;
-  pendingPulses = [];
-  if (clients.size > 0) {
-    broadcastBuffer(Buffer.from(`event: batch\ndata: ${JSON.stringify(batch)}\n\n`));
+  if (pendingHitDelta > 0) {
+    const pkt = Buffer.alloc(8);
+    pkt.write("HIT1", 0, "ascii");
+    pkt.writeUInt32BE(Math.min(pendingHitDelta, 100000), 4);
+    pendingHitDelta = 0;
+    udp.send(pkt, ALU_PORT, ALU_HOST);
+  }
+
+  if (pendingPulses.length > 0) {
+    const batch = pendingPulses;
+    pendingPulses = [];
+    if (clients.size > 0) {
+      broadcastBuffer(Buffer.from(`event: batch\ndata: ${JSON.stringify(batch)}\n\n`));
+    }
+  }
+
+  // Expire any HTTP requests whose ocean ring has evaporated (>2.5s)
+  const now = Date.now();
+  for (const id of [0, 1, 2]) {
+    const queue = waitingAssets[id];
+    while (queue.length > 0 && now - queue[0].startedAt > WAVE_TIMEOUT_MS) {
+      const w = queue.shift();
+      if (!w.res.destroyed && !w.res.writableEnded) {
+        w.res.writeHead(503, {
+          "Content-Type": "text/plain; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-WWRAM-Ring": "2",
+          "X-WWRAM-Local-Disk-Bytes": "0",
+        });
+        w.res.end(
+          "503 Service Evaporated (Memory Lost in Transit)\n\n" +
+            "Ring 2 is not circulating in the ocean. No local copy of this document exists on disk or in RAM.\n",
+        );
+      }
+    }
+  }
+  while (waitingGuestbook.length > 0 && now - waitingGuestbook[0].startedAt > WAVE_TIMEOUT_MS) {
+    const w = waitingGuestbook.shift();
+    if (!w.res.destroyed && !w.res.writableEnded) {
+      w.res.writeHead(503, {
+        "Content-Type": "text/plain; charset=utf-8",
+        "X-WWRAM-Ring": "3",
+        "X-WWRAM-Local-Disk-Bytes": "0",
+      });
+      w.res.end("503 Service Evaporated: Ring 3 guestbook is not circulating.\n");
+    }
   }
 }, 100);
 
 // 2 Hz snapshot broadcast and flatline monitor
 setInterval(() => {
-  if (state.alive && Date.now() - state.lastHeartbeatTs > FLATLINE_TIMEOUT_MS) {
+  const now = Date.now();
+  if (state.alive && now - state.lastHeartbeatTs > FLATLINE_TIMEOUT_MS) {
     state.alive = false;
     pushLog("Heartbeat flatline (>2.5s without planetary return)", "kill");
+  }
+  if (state.webRingAlive && now - state.lastWebWaveTs > FLATLINE_TIMEOUT_MS) {
+    state.webRingAlive = false;
+    pushLog("Ring 2 web content evaporated (>2.5s without wave)", "kill");
   }
   refreshCachedBuffers();
   if (clients.size > 0) {
@@ -232,12 +506,6 @@ setInterval(() => {
   }
 }, 500);
 
-// Public read-only HTTP + SSE server
-const indexHtmlBuf = fs.readFileSync(path.join(__dirname, "index.html"));
-const rfcPath = path.resolve(__dirname, "..", "docs", "RFC-0001.txt");
-const manPath = path.resolve(__dirname, "..", "man", "orbit.1");
-const rfcBuf = fs.existsSync(rfcPath) ? fs.readFileSync(rfcPath) : null;
-const manBuf = fs.existsSync(manPath) ? fs.readFileSync(manPath) : null;
 refreshCachedBuffers();
 
 const server = http.createServer((req, res) => {
@@ -246,24 +514,6 @@ const server = http.createServer((req, res) => {
   if (url === "/healthz" || url === "/readyz") {
     res.writeHead(200, { "Content-Type": "text/plain" });
     res.end("ok\n");
-    return;
-  }
-
-  if ((url === "/RFC-0001.txt" || url === "/docs/RFC-0001.txt") && rfcBuf) {
-    res.writeHead(200, {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "public, max-age=60",
-    });
-    res.end(rfcBuf);
-    return;
-  }
-
-  if ((url === "/orbit.1" || url === "/man/orbit.1") && manBuf) {
-    res.writeHead(200, {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Cache-Control": "public, max-age=60",
-    });
-    res.end(manBuf);
     return;
   }
 
@@ -302,14 +552,81 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  res.writeHead(200, {
-    "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "public, max-age=10",
-  });
-  res.end(indexHtmlBuf);
+  // Ring 3 Ocean Guestbook (GET reads passing wave; POST signs next passing wave)
+  if (url === "/guestbook") {
+    if (req.method === "GET") {
+      waitingGuestbook.push({ res, startedAt: Date.now() });
+      return;
+    }
+    if (req.method === "POST") {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
+        .split(",")[0]
+        .trim();
+      const lastPost = ipCooldown.get(ip) || 0;
+      if (Date.now() - lastPost < GUESTBOOK_COOLDOWN_MS) {
+        res.writeHead(429, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "please wait 10s between guestbook signatures" }));
+        return;
+      }
+
+      let rawBody = "";
+      req.on("data", (chunk) => {
+        if (rawBody.length < 512) rawBody += chunk.toString("utf8");
+      });
+      req.on("end", () => {
+        let name = "";
+        let msg = "";
+        try {
+          const parsed = JSON.parse(rawBody);
+          name = parsed.name;
+          msg = parsed.msg;
+        } catch {
+          const params = new URLSearchParams(rawBody);
+          name = params.get("name") || "";
+          msg = params.get("msg") || "";
+        }
+        const clean = sanitizeGuestbookInput(name, msg);
+        if (!clean) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "name (1-12 alnum) and msg (1-32 ascii) required" }));
+          return;
+        }
+        ipCooldown.set(ip, Date.now());
+        if (ipCooldown.size > 10000) ipCooldown.clear();
+        sendSignedGuestbookWrite(clean.name, clean.msg);
+        waitingGuestbook.push({ res, startedAt: Date.now() });
+      });
+      return;
+    }
+  }
+
+  // Ring 2 Ocean HTTP ROM — zero disk, zero local cache!
+  let assetId = 0;
+  if (url === "/RFC-0001.txt" || url === "/docs/RFC-0001.txt") {
+    assetId = 1;
+  } else if (url === "/orbit.1" || url === "/man/orbit.1") {
+    assetId = 2;
+  } else if (url === "/" || url === "/index.html") {
+    assetId = 0;
+    pendingHitDelta += 1;
+  } else {
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("404 Not Found\n");
+    return;
+  }
+
+  if (waitingAssets[assetId].length >= 5000) {
+    res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "1" });
+    res.end("Wave queue full; retry shortly\n");
+    return;
+  }
+  const acceptsGzip = String(req.headers["accept-encoding"] || "").includes("gzip");
+  waitingAssets[assetId].push({ res, startedAt: Date.now(), acceptsGzip });
 });
 
 server.keepAliveTimeout = 65000;
 server.listen(HTTP_PORT, "0.0.0.0", () => {
-  console.log(`[mission-control] observatory on http://0.0.0.0:${HTTP_PORT} (max_clients=${MAX_CLIENTS})`);
+  console.log(
+    `[mission-control] zero-disk ocean HTTP gateway on http://0.0.0.0:${HTTP_PORT} (ALU ${ALU_HOST}:${ALU_PORT})`,
+  );
 });

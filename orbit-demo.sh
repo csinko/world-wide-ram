@@ -34,11 +34,14 @@ PIDS+=($!)
 
 sleep 0.7
 "$BIN/orbit" ignite
+"$BIN/orbit" publish-web
 
 cat <<EOF
 
 orbit digital twin online
-  observatory  http://localhost:8080
+  observatory  http://localhost:8080  (served from Ring 2 ocean packets)
+  rfc          http://localhost:8080/RFC-0001.txt
+  guestbook    Ring 3 (16-slot circular buffer)
   assassin     SIGKILL every ${KILL_SECS}s (simulated loss ${LOSS_BPS} bps)
   manual       man ./man/orbit.1
 

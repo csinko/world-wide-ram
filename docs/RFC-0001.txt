@@ -171,16 +171,26 @@ Table of Contents
    opposite chamber remains in flight across the ocean and preserves
    continuity.
 
-6.  Workspace Execution (Rings 1..65535)
+6.  Workspace Execution and Ocean HTTP Storage (Rings 1..3)
 
    Daily programs compile to stack-machine bytecode (`.orbc`, <= 960
    bytes) packed alongside the 16-byte `@reg` header and up to 160
-   signed 64-bit input elements inside each 2,048-byte workspace stripe.
+   signed 64-bit input elements inside each 2,048-byte Ring 1 stripe.
 
    For multi-chunk workloads (total_chunks > 1), chunks execute in
    ascending chunk order per orbital lap, carrying the 16-byte `@reg`
    state forward from chunk i to chunk i+1 and committing completed
    stars into Ring 0 without persisting puzzle state locally.
+
+   Ring 2 (HTTP ROM) carries gzipped chunks (<= 1,024 B) of the public
+   observatory HTML, this RFC, the manual page, and a 64-bit visitor
+   hit counter.  The stateless HTTP gateway holds no copy on disk or in
+   RAM: incoming requests coalesce onto the next passing Ring 2 wave,
+   receive X-WWRAM-* transit headers, and return 503 if Ring 2 stops.
+
+   Ring 3 carries a 1,040-byte circular guestbook (16 entries x 64 B;
+   sanitized ASCII name <= 12 chars, message <= 32 chars).  Writes are
+   authenticated with HMAC-SHA256 before splicing into the next lap.
 
 7.  In-Band Control and Rolling Deployment
 

@@ -5,10 +5,11 @@
 
 use orbit_lang::compile_source;
 use orbit_proto::{
-    encode_stripe, ControlAction, ControlPayload, HeartbeatPayload, MemoryTier, OrbitPacket,
-    OtaWavePayload, PacketKind, RouteHop, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
-    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_HEARTBEAT,
-    RING_WORKSPACE_BASE,
+    encode_stripe, ControlAction, ControlPayload, GuestbookEntry, GuestbookStripe,
+    HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload, PacketKind, RouteHop, WebAssetChunk,
+    ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
+    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_GUESTBOOK,
+    RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::{execute_chunk, pack_workspace_stripe, WORKSPACE_HDR_LEN};
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ fn main() {
         "compile" => cmd_compile(&args[2..]),
         "run" => cmd_run(&args[2..]),
         "ignite" => cmd_ignite(&args[2..], &dotenv),
+        "publish-web" => cmd_publish_web(&args[2..], &dotenv),
         "inject" => cmd_inject(&args[2..], &dotenv),
         "deploy-wave" => cmd_deploy_wave(&args[2..], &dotenv),
         "hibernate" => cmd_hibernate(&args[2..], &dotenv),
@@ -54,6 +56,7 @@ fn print_usage() {
     eprintln!("  compile <file.orb> [-o out.orbc]");
     eprintln!("  run <file.orb> --input <file.txt> [--format ints|ascii] [--max-laps N]");
     eprintln!("  ignite [--home ip:port] [--hops id@ip:port,...]");
+    eprintln!("  publish-web [--html path] [--rfc path] [--man path]");
     eprintln!("  inject <file.orb> --input <file.txt> [--format ints|ascii] [--ring id]");
     eprintln!("  deploy-wave <version> [--secret key]");
     eprintln!("  hibernate [--via ip:port] [--secret key]");
@@ -224,6 +227,97 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
     println!(
         "ignited dual-chamber planetary heartbeat (Ring 0) across {} hops (4+2 Reed-Solomon)",
         route.len()
+    );
+}
+
+fn gzip_or_raw(path: &str) -> (Vec<u8>, bool) {
+    let raw = fs::read(path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
+    if let Ok(out) = process::Command::new("gzip")
+        .args(["-9", "-c", path])
+        .output()
+    {
+        if out.status.success() && !out.stdout.is_empty() && out.stdout.len() < raw.len() {
+            return (out.stdout, true);
+        }
+    }
+    (raw, false)
+}
+
+fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
+    let home: SocketAddrV4 = cfg(args, "--home", "ORBIT_HOME", dotenv, "127.0.0.1:9000")
+        .parse()
+        .expect("invalid --home");
+    let route = parse_route_with_home(args, home, dotenv);
+    let html_path = arg_val(args, "--html").unwrap_or_else(|| "mission-control/index.html".into());
+    let rfc_path = arg_val(args, "--rfc").unwrap_or_else(|| "docs/RFC-0001.txt".into());
+    let man_path = arg_val(args, "--man").unwrap_or_else(|| "man/orbit.1".into());
+
+    let assets = [
+        (ASSET_INDEX_HTML, html_path),
+        (ASSET_RFC, rfc_path),
+        (ASSET_MAN, man_path),
+    ];
+
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind publish-web UDP socket");
+    let mut total_stripes = 0u32;
+    let mut total_bytes = 0usize;
+
+    for (asset_id, path) in &assets {
+        let (bytes, is_gzip) = gzip_or_raw(path);
+        total_bytes += bytes.len();
+        let chunks: Vec<&[u8]> = bytes.chunks(WEB_CHUNK_MAX_DATA).collect();
+        let total_chunks = chunks.len() as u8;
+        for (idx, slice) in chunks.iter().enumerate() {
+            let mut chunk = WebAssetChunk {
+                asset_id: *asset_id,
+                chunk_idx: idx as u8,
+                total_chunks,
+                is_gzip,
+                data_len: slice.len() as u16,
+                total_len: bytes.len() as u32,
+                visitor_hits: 0,
+                data: [0u8; WEB_CHUNK_MAX_DATA],
+            };
+            chunk.data[..slice.len()].copy_from_slice(slice);
+
+            let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
+            chunk.encode(&mut stripe).expect("encode web chunk");
+            let stripe_id = ((*asset_id as u32) << 8) | (idx as u32);
+            launch_rs_stripe(
+                &sock,
+                &route,
+                RING_WEB_CONTENT,
+                MemoryTier::Ocean,
+                stripe_id,
+                &stripe,
+                now_ms(),
+            );
+            total_stripes += 1;
+            std::thread::sleep(Duration::from_millis(8));
+        }
+    }
+
+    // Launch Ring 3 (1994 Ocean Guestbook) seeded with one inaugural entry.
+    let mut gb = GuestbookStripe::default();
+    if let Some(seed) =
+        GuestbookEntry::sanitized(now_ms(), 0, b"orbit", b"first byte around the earth")
+    {
+        gb.push(seed);
+    }
+    let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
+    gb.encode(&mut gb_stripe).expect("encode guestbook");
+    launch_rs_stripe(
+        &sock,
+        &route,
+        RING_GUESTBOOK,
+        MemoryTier::Ocean,
+        0,
+        &gb_stripe,
+        now_ms(),
+    );
+
+    println!(
+        "published web assets onto Ring 2 ({total_bytes} B across {total_stripes} RS stripes) and guestbook onto Ring 3 (1 RS stripe)"
     );
 }
 

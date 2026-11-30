@@ -54,6 +54,14 @@
       cursor: pointer;
     }
     .btn:active { border-style: inset; }
+    .inp {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 13px;
+      padding: 2px 5px;
+      background: #ffffff;
+      color: #000000;
+      border: 2px inset #808080;
+    }
     .logbox {
       background: #ffffff;
       border: 2px inset #808080;
@@ -75,6 +83,7 @@
   <p>
     [ <a href="#live">Live Orbit</a>
     | <a href="#mem">Memory Directory</a>
+    | <a href="#guestbook">Guestbook</a>
     | <a href="#log">Telemetry Log</a>
     | <a href="#about">How It Works</a>
     | <a href="/RFC-0001.txt">RFC-0001</a>
@@ -86,9 +95,9 @@
 
 <p>
   This computer has <b>0 bytes of local RAM</b> and <b>0 bytes of disk storage</b>.
-  It remembers Advent of Code state exclusively by bouncing Reed-Solomon UDP packets
-  around Earth through undersea fiber-optic cables. If the loop ever stops breathing,
-  every byte of memory vanishes.
+  It remembers Advent of Code state, this HTML page, <a href="/RFC-0001.txt">RFC-0001</a>,
+  and the guestbook below exclusively by bouncing Reed-Solomon UDP packets around Earth
+  through undersea fiber-optic cables. If circulation stops, everything evaporates.
 </p>
 
 <h2 id="live">1. Live Transit Monitor</h2>
@@ -192,13 +201,28 @@
   </tbody>
 </table>
 
-<h2 id="log">3. Passive Telemetry Log</h2>
+<h2 id="guestbook">3. Ocean Guestbook (Ring 3, 16-Slot Circular Buffer)</h2>
+<p>
+  Sign the guestbook (no database, no disk). Entries circulate on Ring 3 and overwrite
+  oldest-first after 16 signatures. Strict ASCII: name up to 12 chars, message up to 32 chars.
+</p>
+<form id="gb-form">
+  Name: <input class="inp" id="gb-name" maxlength="12" size="13" placeholder="yourname" required>
+  &nbsp;Message: <input class="inp" id="gb-msg" maxlength="32" size="34" placeholder="hello from earth" required>
+  &nbsp;<button type="submit" class="btn" id="gb-btn">Sign Guestbook</button>
+  &nbsp;<tt id="gb-status"></tt>
+</form>
+<pre class="logbox" id="gb-list">Waiting for Ring 3 guestbook wave...</pre>
+
+<h2 id="log">4. Passive Telemetry Log</h2>
 <pre class="logbox" id="logbox">Waiting for passive UDP tap events...</pre>
 
-<h2 id="about">4. How It Works</h2>
+<h2 id="about">5. How It Works</h2>
 <dl>
   <dt><b>Storage medium</b></dt>
   <dd>4+2 systematic GF(2^8) Reed-Solomon UDP shards orbiting Iowa, Frankfurt, Tokyo, and Sydney over subsea fiber.</dd>
+  <dt><b>Ocean-hosted web server (Ring 2 &amp; Ring 3)</b></dt>
+  <dd>Your browser waited for this gzipped HTML to finish crossing the ocean (inspect <tt>X-WWRAM-*</tt> response headers via <tt>curl -I</tt>). No local file copy exists.</dd>
   <dt><b>Stateless CPU</b></dt>
   <dd>The local ALU executes compiled <tt>.orb</tt> bytecode strictly on stack memory and survives <tt>kill -9</tt> at any instant.</dd>
   <dt><b>Zero-SSH upgrades</b></dt>
@@ -208,8 +232,10 @@
 <hr>
 <p>
   Trips around the world: <span class="counter" id="lap-odometer">0000000</span>
+  &nbsp;&nbsp;
+  Ocean page hits: <span class="counter" id="hit-odometer">0000000</span>
   &nbsp;&nbsp;|&nbsp;&nbsp;
-  <tt>[ POWERED BY ORBIT ] [ 0 BYTES LOCAL RAM ] [ VIEWERS: <span id="st-viewers">0</span> ]</tt>
+  <tt>[ POWERED BY ORBIT ] [ 0 B LOCAL DISK ] [ VIEWERS: <span id="st-viewers">0</span> ]</tt>
 </p>
 
 <script type="text/javascript">
@@ -316,6 +342,19 @@
     while (lapStr.length < 7) lapStr = "0" + lapStr;
     document.getElementById("lap-odometer").textContent = lapStr;
 
+    var hitStr = String(st.visitorHits || 0);
+    while (hitStr.length < 7) hitStr = "0" + hitStr;
+    document.getElementById("hit-odometer").textContent = hitStr;
+
+    if (st.guestbookEntries && st.guestbookEntries.length) {
+      var glines = [];
+      for (var g = 0; g < st.guestbookEntries.length; g++) {
+        var e = st.guestbookEntries[g];
+        glines.push("[lap #" + e.lapSigned + "] " + e.name + ": " + e.msg);
+      }
+      document.getElementById("gb-list").textContent = glines.join("\n");
+    }
+
     var baseNames = ["Iowa (Home)", "Frankfurt", "Tokyo", "Sydney"];
     for (var n = 0; n < 4; n++) {
       var v = (st.nodeVersions && st.nodeVersions[n]) || 1;
@@ -382,6 +421,32 @@
     requestAnimationFrame(stepLive);
   }
   requestAnimationFrame(stepLive);
+
+  document.getElementById("gb-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var nameEl = document.getElementById("gb-name");
+    var msgEl = document.getElementById("gb-msg");
+    var stEl = document.getElementById("gb-status");
+    var gbBtn = document.getElementById("gb-btn");
+    gbBtn.disabled = true;
+    stEl.textContent = "launching signature into Ring 3...";
+
+    var xhr = new XMLHttpRequest();
+    xhr.open("POST", "/guestbook", true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.onreadystatechange = function () {
+      if (xhr.readyState !== 4) return;
+      gbBtn.disabled = false;
+      if (xhr.status === 200) {
+        var waitMs = xhr.getResponseHeader("X-WWRAM-Wait-Ms") || "?";
+        stEl.textContent = "orbiting on Ring 3 (wait " + waitMs + " ms)";
+        msgEl.value = "";
+      } else {
+        stEl.textContent = "rejected (" + xhr.status + ")";
+      }
+    };
+    xhr.send(JSON.stringify({ name: nameEl.value, msg: msgEl.value }));
+  });
 
   if (window.EventSource) {
     var es = new EventSource("/events");
