@@ -1,3 +1,5 @@
+//! Tokenizer for `.orb` source files.
+
 use crate::checker::CheckError;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -59,11 +61,12 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
     let bytes = src.as_bytes();
     let mut i = 0;
     let mut line = 1usize;
-    let mut out = Vec::new();
+    let mut tokens = Vec::new();
 
     while i < bytes.len() {
         let c = bytes[i] as char;
-        if c == ' ' || c == '\t' || c == '\r' {
+
+        if matches!(c, ' ' | '\t' | '\r') {
             i += 1;
             continue;
         }
@@ -72,12 +75,13 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             i += 1;
             continue;
         }
-        if c == '/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+        if c == '/' && bytes.get(i + 1) == Some(&b'/') {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
             continue;
         }
+
         if c == '@' {
             i += 1;
             let start = i;
@@ -93,13 +97,16 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                     return Err(CheckError::new(
                         "E001",
                         line,
-                        format!("unknown memory tier '@{other}' — valid tiers are @reg, @regional, @ocean"),
-                    ))
+                        format!(
+                            "unknown memory tier '@{other}' (valid tiers: @reg, @regional, @ocean)"
+                        ),
+                    ));
                 }
             };
-            out.push(Token { kind, line });
+            tokens.push(Token { kind, line });
             continue;
         }
+
         if c.is_ascii_digit() {
             let start = i;
             while i < bytes.len() && ((bytes[i] as char).is_ascii_digit() || bytes[i] == b'_') {
@@ -109,9 +116,13 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             let val: i64 = raw.parse().map_err(|_| {
                 CheckError::new("E002", line, format!("invalid integer literal '{raw}'"))
             })?;
-            out.push(Token { kind: TokenKind::Int(val), line });
+            tokens.push(Token {
+                kind: TokenKind::Int(val),
+                line,
+            });
             continue;
         }
+
         if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
             while i < bytes.len()
@@ -137,23 +148,36 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                 "swap_pkt" => TokenKind::KwSwapPkt,
                 _ => TokenKind::Ident(word.to_string()),
             };
-            out.push(Token { kind, line });
+            tokens.push(Token { kind, line });
             continue;
         }
 
-        let two = if i + 1 < bytes.len() {
-            Some((c, bytes[i + 1] as char))
-        } else {
-            None
-        };
-
-        let kind = match two {
-            Some(('=', '=')) => { i += 2; TokenKind::EqEq }
-            Some(('!', '=')) => { i += 2; TokenKind::BangEq }
-            Some(('<', '=')) => { i += 2; TokenKind::Le }
-            Some(('>', '=')) => { i += 2; TokenKind::Ge }
-            Some(('&', '&')) => { i += 2; TokenKind::AndAnd }
-            Some(('|', '|')) => { i += 2; TokenKind::OrOr }
+        let pair = bytes.get(i + 1).map(|&next| (c, next as char));
+        let kind = match pair {
+            Some(('=', '=')) => {
+                i += 2;
+                TokenKind::EqEq
+            }
+            Some(('!', '=')) => {
+                i += 2;
+                TokenKind::BangEq
+            }
+            Some(('<', '=')) => {
+                i += 2;
+                TokenKind::Le
+            }
+            Some(('>', '=')) => {
+                i += 2;
+                TokenKind::Ge
+            }
+            Some(('&', '&')) => {
+                i += 2;
+                TokenKind::AndAnd
+            }
+            Some(('|', '|')) => {
+                i += 2;
+                TokenKind::OrOr
+            }
             _ => {
                 i += 1;
                 match c {
@@ -181,14 +205,17 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                             "E003",
                             line,
                             format!("unexpected character '{other}'"),
-                        ))
+                        ));
                     }
                 }
             }
         };
-        out.push(Token { kind, line });
+        tokens.push(Token { kind, line });
     }
 
-    out.push(Token { kind: TokenKind::Eof, line });
-    Ok(out)
+    tokens.push(Token {
+        kind: TokenKind::Eof,
+        line,
+    });
+    Ok(tokens)
 }

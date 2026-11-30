@@ -1,3 +1,5 @@
+//! Abstract syntax tree for ORBIT programs.
+
 use orbit_proto::MemoryTier;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,13 +21,26 @@ impl ScalarType {
             Self::U64 | Self::I64 => 8,
         }
     }
+
+    pub fn is_signed(self) -> bool {
+        matches!(self, Self::I32 | Self::I64)
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum DeclKind {
-    Reg { ty: ScalarType, init: i64 },
-    Ring { elem_ty: ScalarType, len: usize },
-    ForbiddenLocal { name: String }, // caught by kill -9 checker!
+    Reg {
+        ty: ScalarType,
+        init: i64,
+    },
+    Ring {
+        elem_ty: ScalarType,
+        len: usize,
+    },
+    /// Parsed solely so the checker can emit a clear `E009` diagnostic.
+    ForbiddenLocal {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -72,7 +87,7 @@ pub enum Expr {
     Int(i64),
     Bool(bool),
     Local(String),
-    AirField(String),
+    RegField(String),
     PktLen,
     PktIdx,
     PktIsLast,
@@ -85,13 +100,42 @@ pub enum Expr {
 
 #[derive(Debug, Clone)]
 pub enum Stmt {
-    Let { name: String, expr: Expr, line: usize },
-    AssignLocal { name: String, expr: Expr, line: usize },
-    AssignAir { field: String, expr: Expr, line: usize },
-    AssignPkt { idx: Expr, val: Expr, line: usize },
-    If { cond: Expr, then_body: Vec<Stmt>, else_body: Vec<Stmt> },
-    While { cond: Expr, body: Vec<Stmt> },
-    CommitStar { day: Expr, val: Expr },
+    Let {
+        name: String,
+        expr: Expr,
+        line: usize,
+    },
+    AssignLocal {
+        name: String,
+        expr: Expr,
+        line: usize,
+    },
+    AssignReg {
+        field: String,
+        expr: Expr,
+        line: usize,
+    },
+    AssignPkt {
+        idx: Expr,
+        val: Expr,
+        line: usize,
+    },
+    If {
+        cond: Expr,
+        then_body: Vec<Stmt>,
+        else_body: Vec<Stmt>,
+    },
+    While {
+        cond: Expr,
+        body: Vec<Stmt>,
+    },
+    CommitStar {
+        day: Expr,
+        val: Expr,
+    },
     SortChunk,
-    SwapPkt { a: Expr, b: Expr },
+    SwapPkt {
+        a: Expr,
+        b: Expr,
+    },
 }

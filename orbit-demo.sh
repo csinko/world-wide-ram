@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# One-command local launcher for ORBIT's 4-Continent Digital Twin!
-# Starts Mission Control (:8080), Digital Twin (Frankfurt/Tokyo/Sydney + @air L1),
-# Stateless ALU under the `kill -9` Assassin, and ignites the 25-day Heartbeat.
+# Launch the local 4-continent World Wide RAM Digital Twin.
+# Starts Mission Control (:8080), simulated Frankfurt/Tokyo/Sydney reflectors,
+# the stateless ALU under `orbit-assassin`, and ignites the Ring 0 heartbeat.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
@@ -17,9 +17,9 @@ fi
 PIDS=()
 cleanup() {
   echo ""
-  echo "Shutting down ORBIT local Digital Twin..."
-  for p in "${PIDS[@]}"; do
-    kill "$p" 2>/dev/null || true
+  echo "Stopping ORBIT Digital Twin..."
+  for pid in "${PIDS[@]}"; do
+    kill "$pid" 2>/dev/null || true
   done
   pkill -P $$ 2>/dev/null || true
 }
@@ -37,18 +37,21 @@ PIDS+=($!)
 sleep 0.7
 "$BIN/orbit" ignite
 
-echo ""
-echo "=================================================================="
-echo "  ORBIT DIGITAL TWIN IS BREATHING!"
-echo "  Mission Control : http://localhost:8080"
-echo "  Chaos Assassin  : kill -9 every ${KILL_SECS}s | Simulated loss: ${LOSS_BPS} bps"
-echo ""
-echo "  Try in another terminal:"
-echo "    ./target/release/orbit status"
-echo "    ./target/release/orbit inject examples/day0_sum.orb --input examples/day0_input.txt"
-echo "    ./target/release/orbit hibernate     # splice Home OUT -> cloud orbit"
-echo "    ./target/release/orbit wake          # splice Home BACK IN (zero SSH!)"
-echo "    ./target/release/orbit deploy-wave 2 # 350ms rolling OTA (zero SSH!)"
-echo "=================================================================="
-echo "Press Ctrl+C to stop."
+cat <<EOF
+
+==================================================================
+  WORLD WIDE RAM — LOCAL DIGITAL TWIN ONLINE
+  Observatory     : http://localhost:8080
+  Chaos Assassin  : SIGKILL every ${KILL_SECS}s | Simulated loss: ${LOSS_BPS} bps
+
+  Commands to try in another terminal:
+    ./target/release/orbit status
+    ./target/release/orbit inject examples/day0_sum.orb --input examples/day0_input.txt
+    ./target/release/orbit hibernate
+    ./target/release/orbit wake
+    ./target/release/orbit deploy-wave 2
+==================================================================
+Press Ctrl+C to stop.
+EOF
+
 wait

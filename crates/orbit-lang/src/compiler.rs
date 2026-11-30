@@ -1,7 +1,11 @@
+//! Bytecode code generator lowering a checked ORBIT AST into a `.orbc` image.
+
 use crate::ast::*;
 use crate::bytecode::{Op, ProgramImage};
-use crate::checker::{AirSlot, CheckError, MemoryReport};
+use crate::checker::{CheckError, MemoryReport, RegSlot};
 use std::collections::HashMap;
+
+const MAX_BYTECODE_LEN: usize = 960;
 
 struct Emitter<'a> {
     report: &'a MemoryReport,
@@ -29,23 +33,23 @@ impl<'a> Emitter<'a> {
     }
 
     fn patch_u16(&mut self, pos: usize, target: usize) {
-        let b = (target as u16).to_be_bytes();
-        self.code[pos] = b[0];
-        self.code[pos + 1] = b[1];
+        let bytes = (target as u16).to_be_bytes();
+        self.code[pos] = bytes[0];
+        self.code[pos + 1] = bytes[1];
     }
 
-    fn air_slot(&self, name: &str) -> &AirSlot {
-        let idx = self.report.air_map[name];
-        &self.report.air_slots[idx]
+    fn reg_slot(&self, name: &str) -> &RegSlot {
+        let idx = self.report.reg_map[name];
+        &self.report.reg_slots[idx]
     }
 
     fn local_slot(&mut self, name: &str) -> u8 {
-        if let Some(&s) = self.locals.get(name) {
-            s
+        if let Some(&slot) = self.locals.get(name) {
+            slot
         } else {
-            let s = self.locals.len() as u8;
-            self.locals.insert(name.to_string(), s);
-            s
+            let slot = self.locals.len() as u8;
+            self.locals.insert(name.to_string(), slot);
+            slot
         }
     }
 
@@ -57,20 +61,19 @@ impl<'a> Emitter<'a> {
             }
             Expr::Bool(b) => {
                 self.emit_op(Op::PushI64);
-                self.code.extend_from_slice(&(if *b { 1i64 } else { 0i64 }).to_be_bytes());
+                let val: i64 = if *b { 1 } else { 0 };
+                self.code.extend_from_slice(&val.to_be_bytes());
             }
             Expr::Local(name) => {
-                let s = self.local_slot(name);
+                let slot = self.local_slot(name);
                 self.emit_op(Op::LoadLocal);
-                self.code.push(s);
+                self.code.push(slot);
             }
-            Expr::AirField(name) => {
-                let slot = self.air_slot(name);
-                let (off, sz, signed) = (slot.offset, slot.size, if slot.signed { 1 } else { 0 });
-                self.emit_op(Op::LoadAir);
-                self.code.push(off);
-                self.code.push(sz);
-                self.code.push(signed);
+            Expr::RegField(name) => {
+                let slot = self.reg_slot(name);
+                let (off, sz, signed) = (slot.offset, slot.size, u8::from(slot.signed));
+                self.emit_op(Op::LoadReg);
+                self.code.extend_from_slice(&[off, sz, signed]);
             }
             Expr::PktLen => self.emit_op(Op::PktLen),
             Expr::PktIdx => self.emit_op(Op::PktIdx),
@@ -88,14 +91,14 @@ impl<'a> Emitter<'a> {
                 self.emit_op(Op::Not);
             }
             Expr::Call(name, args) => {
-                for a in args {
-                    self.compile_expr(a);
+                for arg in args {
+                    self.compile_expr(arg);
                 }
                 match name.as_str() {
                     "abs" => self.emit_op(Op::Abs),
                     "min" => self.emit_op(Op::Min),
                     "max" => self.emit_op(Op::Max),
-                    _ => unreachable!(),
+                    _ => unreachable!("checked in checker::check_expr"),
                 }
             }
             Expr::Bin(op, a, b) => {
@@ -125,17 +128,16 @@ impl<'a> Emitter<'a> {
         match stmt {
             Stmt::Let { name, expr, .. } | Stmt::AssignLocal { name, expr, .. } => {
                 self.compile_expr(expr);
-                let s = self.local_slot(name);
+                let slot = self.local_slot(name);
                 self.emit_op(Op::StoreLocal);
-                self.code.push(s);
+                self.code.push(slot);
             }
-            Stmt::AssignAir { field, expr, .. } => {
+            Stmt::AssignReg { field, expr, .. } => {
                 self.compile_expr(expr);
-                let slot = self.air_slot(field);
+                let slot = self.reg_slot(field);
                 let (off, sz) = (slot.offset, slot.size);
-                self.emit_op(Op::StoreAir);
-                self.code.push(off);
-                self.code.push(sz);
+                self.emit_op(Op::StoreReg);
+                self.code.extend_from_slice(&[off, sz]);
             }
             Stmt::AssignPkt { idx, val, .. } => {
                 self.compile_expr(idx);
@@ -177,8 +179,8 @@ impl<'a> Emitter<'a> {
                     self.compile_stmt(s);
                 }
                 self.emit_op(Op::Jmp);
-                let back = (loop_start as u16).to_be_bytes();
-                self.code.extend_from_slice(&back);
+                self.code
+                    .extend_from_slice(&(loop_start as u16).to_be_bytes());
                 let end = self.code.len();
                 self.patch_u16(exit_patch, end);
             }
@@ -198,15 +200,15 @@ impl<'a> Emitter<'a> {
 }
 
 pub fn compile(program: &Program, report: &MemoryReport) -> Result<ProgramImage, CheckError> {
-    let mut init_air = [0u8; 16];
-    for slot in &report.air_slots {
+    let mut init_regs = [0u8; 16];
+    for slot in &report.reg_slots {
         let off = slot.offset as usize;
         let v = slot.init;
         match slot.size {
-            1 => init_air[off] = v as u8,
-            2 => init_air[off..off + 2].copy_from_slice(&(v as u16).to_be_bytes()),
-            4 => init_air[off..off + 4].copy_from_slice(&(v as u32).to_be_bytes()),
-            8 => init_air[off..off + 8].copy_from_slice(&v.to_be_bytes()),
+            1 => init_regs[off] = v as u8,
+            2 => init_regs[off..off + 2].copy_from_slice(&(v as u16).to_be_bytes()),
+            4 => init_regs[off..off + 4].copy_from_slice(&(v as u32).to_be_bytes()),
+            8 => init_regs[off..off + 8].copy_from_slice(&v.to_be_bytes()),
             _ => {}
         }
     }
@@ -220,64 +222,64 @@ pub fn compile(program: &Program, report: &MemoryReport) -> Result<ProgramImage,
         for stmt in &pass.body {
             em.compile_stmt(stmt);
         }
-        // Only one matching pass runs per packet arrival; halt after match
+        // Only the first matching pass executes per packet arrival.
         em.emit_op(Op::Halt);
         let next_pass = em.code.len();
         em.patch_u16(skip_patch, next_pass);
     }
     em.emit_op(Op::Halt);
 
-    if em.code.len() > 960 {
+    if em.code.len() > MAX_BYTECODE_LEN {
         return Err(CheckError::new(
             "E090",
             0,
             format!(
-                "compiled bytecode ({} bytes) exceeds single-packet orbital limit (960 bytes)",
-                em.code.len()
+                "compiled bytecode ({} bytes) exceeds single-packet limit ({} bytes)",
+                em.code.len(),
+                MAX_BYTECODE_LEN
             ),
         ));
     }
 
     Ok(ProgramImage {
-        init_air,
+        init_regs,
         code: em.code,
     })
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::compile_source;
+    use crate::{bytecode::ProgramImage, compile_source};
 
     #[test]
-    fn rejects_local_ram_and_air_overflow() {
-        let bad_local = r#"
-            var secret_local = 42;
-            pass NOOP when true { }
-        "#;
-        let errs = compile_source(bad_local).unwrap_err();
-        assert_eq!(errs[0].code, "E009");
+    fn rejects_local_ram_and_reg_overflow() {
+        let bad_local = "var secret_local = 42;\npass NOOP when true {}";
+        assert_eq!(compile_source(bad_local).unwrap_err()[0].code, "E009");
 
-        let bad_air = r#"
+        let bad_reg = r#"
             @reg reg a: i64 = 0
             @reg reg b: i64 = 0
             @reg reg c: u8 = 0
-            pass NOOP when true { }
+            pass NOOP when true {}
         "#;
-        let errs = compile_source(bad_air).unwrap_err();
-        assert_eq!(errs[0].code, "E042");
+        assert_eq!(compile_source(bad_reg).unwrap_err()[0].code, "E042");
+
+        let bad_ring_in_reg = "@reg ring too_big: [i64; 4]\npass NOOP when true {}";
+        assert_eq!(compile_source(bad_ring_in_reg).unwrap_err()[0].code, "E043");
     }
 
     #[test]
-    fn compiles_valid_day0_program() {
+    fn compiles_and_round_trips_orbc_image() {
         let src = r#"
             @reg reg phase: u8 = 0
             @reg reg answer: i64 = 0
             @ocean ring nums: [i64; 128]
 
             pass SUM when @reg.phase == 0 {
+                sort_chunk();
                 let i = 0;
                 while i < pkt.len {
-                    @reg.answer = @reg.answer + pkt[i];
+                    @reg.answer = @reg.answer + abs(pkt[i]);
                     i = i + 1;
                 }
                 if pkt.is_last {
@@ -287,8 +289,11 @@ mod tests {
             }
         "#;
         let (img, rep) = compile_source(src).unwrap();
-        assert_eq!(rep.air_bytes, 9);
+        assert_eq!(rep.reg_bytes, 9);
         assert_eq!(rep.ocean_bytes, 1024);
-        assert!(img.to_bytes().len() < 300);
+
+        let bytes = img.to_bytes();
+        assert!(bytes.len() < 300);
+        assert_eq!(ProgramImage::from_bytes(&bytes).unwrap(), img);
     }
 }

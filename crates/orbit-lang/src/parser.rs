@@ -1,3 +1,5 @@
+//! Recursive-descent parser for ORBIT programs.
+
 use crate::ast::*;
 use crate::checker::CheckError;
 use crate::lexer::{Token, TokenKind};
@@ -86,10 +88,14 @@ impl<'a> Parser<'a> {
                     let line = self.line();
                     self.bump();
                     let name = self.expect_ident()?;
-                    // Consume rest of line/statement gracefully so checker reports E009 cleanly
                     while !matches!(
                         self.peek().kind,
-                        TokenKind::Semi | TokenKind::Eof | TokenKind::AtReg | TokenKind::AtRegional | TokenKind::AtOcean | TokenKind::KwPass
+                        TokenKind::Semi
+                            | TokenKind::Eof
+                            | TokenKind::AtReg
+                            | TokenKind::AtRegional
+                            | TokenKind::AtOcean
+                            | TokenKind::KwPass
                     ) {
                         self.bump();
                     }
@@ -103,9 +109,7 @@ impl<'a> Parser<'a> {
                         line,
                     });
                 }
-                TokenKind::KwPass => {
-                    passes.push(self.parse_pass()?);
-                }
+                TokenKind::KwPass => passes.push(self.parse_pass()?),
                 _ => {
                     return Err(CheckError::new(
                         "E013",
@@ -136,20 +140,24 @@ impl<'a> Parser<'a> {
                 let ty = self.parse_scalar_type()?;
                 let init = if self.peek().kind == TokenKind::Eq {
                     self.bump();
-                    let neg = if self.peek().kind == TokenKind::Minus {
+                    let neg = self.peek().kind == TokenKind::Minus;
+                    if neg {
                         self.bump();
-                        true
-                    } else {
-                        false
-                    };
+                    }
                     match self.bump().kind {
-                        TokenKind::Int(v) => if neg { -v } else { v },
+                        TokenKind::Int(v) => {
+                            if neg {
+                                -v
+                            } else {
+                                v
+                            }
+                        }
                         ref other => {
                             return Err(CheckError::new(
                                 "E014",
                                 line,
                                 format!("expected integer initializer, found {:?}", other),
-                            ))
+                            ));
                         }
                     }
                 } else {
@@ -179,7 +187,7 @@ impl<'a> Parser<'a> {
                             "E015",
                             line,
                             format!("expected positive ring length, found {:?}", other),
-                        ))
+                        ));
                     }
                 };
                 self.expect(&TokenKind::RBracket)?;
@@ -196,7 +204,10 @@ impl<'a> Parser<'a> {
             ref other => Err(CheckError::new(
                 "E016",
                 line,
-                format!("expected 'reg' or 'ring' after tier annotation, found {:?}", other),
+                format!(
+                    "expected 'reg' or 'ring' after tier annotation, found {:?}",
+                    other
+                ),
             )),
         }
     }
@@ -248,7 +259,7 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::Eq)?;
                 let expr = self.parse_expr()?;
                 self.expect(&TokenKind::Semi)?;
-                Ok(Stmt::AssignAir { field, expr, line })
+                Ok(Stmt::AssignReg { field, expr, line })
             }
             TokenKind::KwIf => {
                 self.bump();
@@ -437,7 +448,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.expect(&TokenKind::Dot)?;
                 let field = self.expect_ident()?;
-                Ok(Expr::AirField(field))
+                Ok(Expr::RegField(field))
             }
             TokenKind::Ident(name) if name == "pkt" => {
                 self.bump();
@@ -451,7 +462,9 @@ impl<'a> Parser<'a> {
                         other => Err(CheckError::new(
                             "E018",
                             line,
-                            format!("unknown packet property 'pkt.{other}' (valid: len, idx, is_last)"),
+                            format!(
+                                "unknown packet property 'pkt.{other}' (valid: len, idx, is_last)"
+                            ),
                         )),
                     }
                 } else if self.peek().kind == TokenKind::LBracket {
@@ -463,7 +476,7 @@ impl<'a> Parser<'a> {
                     Err(CheckError::new(
                         "E019",
                         line,
-                        "expected 'pkt.<prop>' or 'pkt[idx]'".to_string(),
+                        "expected 'pkt.<prop>' or 'pkt[idx]'",
                     ))
                 }
             }

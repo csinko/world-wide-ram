@@ -1,7 +1,8 @@
-//! ORBIT `kill -9` Proof-of-Statelessness Supervisor (`orbit-assassin`)
+//! Statelessness proof supervisor (`orbit-assassin`).
 //!
-//! Spawns `orbit-alu` and ruthlessly sends SIGKILL (`kill -9`) every N seconds,
-//! immediately respawning a blank process. Proves ZERO puzzle state lives locally!
+//! Spawns `orbit-alu`, sends `SIGKILL` every `N` seconds, and immediately
+//! respawns a fresh process. Any hidden local memory would corrupt the live
+//! puzzle; surviving proves all state lives strictly in transit.
 
 use std::env;
 use std::net::{SocketAddrV4, UdpSocket};
@@ -14,6 +15,12 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn arg_val(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1).cloned())
 }
 
 fn main() {
@@ -30,14 +37,12 @@ fn main() {
         .or_else(|| env::var("ORBIT_TELEMETRY").ok())
         .unwrap_or_else(|| "127.0.0.1:9900".to_string());
 
-    let sock = UdpSocket::bind("127.0.0.1:0").expect("bind assassin telemetry socket");
+    let sock = UdpSocket::bind("127.0.0.1:0").expect("failed to bind telemetry socket");
     let tel_addr: Option<SocketAddrV4> = tel.parse().ok();
 
-    let mut kills: u64 = 0;
-    eprintln!(
-        "[orbit-assassin] ARMED — will `kill -9` {alu_bin} every {interval_secs}s to prove zero local RAM!"
-    );
+    eprintln!("[orbit-assassin] armed: SIGKILL {alu_bin} every {interval_secs}s");
 
+    let mut kills: u64 = 0;
     loop {
         let mut child = Command::new(&alu_bin)
             .args(["--bind", &bind, "--telemetry", &tel])
@@ -50,7 +55,8 @@ fn main() {
         let _ = child.kill();
         let _ = child.wait();
         kills += 1;
-        eprintln!("[orbit-assassin] SIGKILL #{kills} delivered to orbit-alu (pid={pid}) — respawning blank CPU!");
+
+        eprintln!("[orbit-assassin] SIGKILL #{kills} -> pid={pid}; respawning blank CPU");
         if let Some(addr) = tel_addr {
             let msg = format!(
                 r#"{{"event":"alu_killed","kill_num":{kills},"pid":{pid},"ts":{}}}"#,
@@ -59,10 +65,4 @@ fn main() {
             let _ = sock.send_to(msg.as_bytes(), addr);
         }
     }
-}
-
-fn arg_val(args: &[String], flag: &str) -> Option<String> {
-    args.iter()
-        .position(|a| a == flag)
-        .and_then(|i| args.get(i + 1).cloned())
 }

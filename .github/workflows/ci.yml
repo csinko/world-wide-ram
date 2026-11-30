@@ -11,10 +11,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Run workspace tests
-        run: cargo test --workspace
+        run: RUSTFLAGS="-D warnings" cargo test --workspace
       - name: Build release binaries
-        run: cargo build --release --workspace
+        run: RUSTFLAGS="-D warnings" cargo build --release --workspace
       - name: Verify ORBIT compiler examples
         run: |
           ./target/release/orbit check examples/day0_sum.orb

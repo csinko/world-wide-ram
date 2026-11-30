@@ -1,27 +1,32 @@
 #!/usr/bin/env node
 /**
- * ORBIT Mission Control — High-Scale Read-Only Telemetry Fan-Out Server
+ * World Wide RAM — Passive Read-Only Mission Control Fan-Out Server.
  *
- * Designed to survive a Hacker News / viral traffic spike (10,000+ concurrent viewers):
- *  - Coalesces UDP telemetry into a single pre-serialized Buffer broadcast at 10 Hz
- *    (zero per-client JSON.stringify; zero per-packet fan-out storms).
- *  - Drops slow consumers via TCP writableLength backpressure (>64 KB).
- *  - Hard connection ceiling (ORBIT_MAX_CLIENTS, default 20000) + CDN-cacheable /api/state.
- *  - Exposes K8s /healthz, /readyz, and Prometheus /metrics endpoints.
- *  - Strictly read-only passive tap: never writes back to the planetary ring.
+ * Listens for fire-and-forget UDP telemetry JSON on :9900 and serves the
+ * public observatory on :8080. Strictly read-only: never writes back to
+ * the planetary ring or stores backup memory.
+ *
+ * Viewer-scale safeguards:
+ *   - Coalesces telemetry bursts into one pre-serialized Buffer at 10 Hz.
+ *   - Drops slow SSE consumers when socket backlog exceeds 64 KB.
+ *   - Enforces ORBIT_MAX_CLIENTS (default 20,000) with CDN-cacheable /api/state.
+ *   - Exposes /healthz, /readyz, and Prometheus /metrics.
  */
+
 import dgram from "node:dgram";
-import http from "node:http";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 const UDP_PORT = Number(process.env.ORBIT_TEL_PORT || 9900);
 const UDP_BIND = process.env.ORBIT_TEL_BIND || "0.0.0.0";
 const HTTP_PORT = Number(process.env.ORBIT_HTTP_PORT || 8080);
 const MAX_CLIENTS = Number(process.env.ORBIT_MAX_CLIENTS || 20000);
 const MAX_BACKPRESSURE_BYTES = 65536;
+const FLATLINE_TIMEOUT_MS = 2500;
 
 const clients = new Set();
 let pendingPulses = [];
@@ -52,7 +57,9 @@ const state = {
 
 function pushLog(text, level = "info") {
   state.recentLogs.unshift({ ts: Date.now(), level, text });
-  if (state.recentLogs.length > 25) state.recentLogs.pop();
+  if (state.recentLogs.length > 25) {
+    state.recentLogs.pop();
+  }
 }
 
 function refreshCachedBuffers() {
@@ -62,11 +69,15 @@ function refreshCachedBuffers() {
   cachedSnapshotSseBuf = Buffer.from(`event: snapshot\ndata: ${json}\n\n`);
 }
 
-function writeToAllClients(buf) {
+function broadcastBuffer(buf) {
   for (const res of clients) {
     if (res.destroyed || res.writableEnded || res.writableLength > MAX_BACKPRESSURE_BYTES) {
       clients.delete(res);
-      try { res.destroy(); } catch {}
+      try {
+        res.destroy();
+      } catch {
+        // Ignore errors when tearing down a stalled socket.
+      }
       continue;
     }
     try {
@@ -77,16 +88,7 @@ function writeToAllClients(buf) {
   }
 }
 
-// 1. Passive UDP Telemetry Tap
-const udp = dgram.createSocket("udp4");
-udp.on("message", (msg) => {
-  let ev;
-  try {
-    ev = JSON.parse(msg.toString("utf8"));
-  } catch {
-    return;
-  }
-
+function handleTelemetryEvent(ev) {
   switch (ev.event) {
     case "heartbeat":
       state.alive = true;
@@ -106,6 +108,7 @@ udp.on("message", (msg) => {
       }
       pendingPulses.push({ t: "hb" });
       break;
+
     case "hop":
       state.nodeVersions[ev.region_id] = ev.version;
       if (ev.ring_id === 0 && state.orbitMode === "hibernating") {
@@ -113,73 +116,113 @@ udp.on("message", (msg) => {
         state.lastHeartbeatTs = Date.now();
       }
       if (pendingPulses.length < 16) {
-        pendingPulses.push({ t: "hop", f: ev.region_id, to: ev.next_region_id, k: ev.kind, d: ev.route_dir });
+        pendingPulses.push({
+          t: "hop",
+          f: ev.region_id,
+          to: ev.next_region_id,
+          k: ev.kind,
+          d: ev.route_dir,
+        });
       }
       break;
+
     case "route_spliced":
       state.orbitMode = ev.mode;
       state.activeHops = ev.hop_ids || state.activeHops;
-      pushLog(`LIVE ROUTE SPLICE at ${ev.region.toUpperCase()}: Ring ${ev.ring_id} -> [${(ev.hop_ids || []).join(",")}] (${ev.mode})`, "ota");
+      pushLog(
+        `Route splice at ${ev.region.toUpperCase()}: Ring ${ev.ring_id} -> [${(ev.hop_ids || []).join(",")}] (${ev.mode})`,
+        "ota",
+      );
       break;
+
     case "ring_aborted":
-      pushLog(`WORKSPACE RING ${ev.ring_id} ABORTED at ${ev.region.toUpperCase()}`, "kill");
+      pushLog(`Workspace Ring ${ev.ring_id} aborted at ${ev.region.toUpperCase()}`, "kill");
       break;
+
     case "packet_dropped":
       state.dropsSeen += 1;
       break;
+
     case "alu_killed":
-      pushLog(`SIGKILL #${ev.kill_num} hit orbit-alu (pid=${ev.pid}) — blank CPU respawned`, "kill");
+      pushLog(`SIGKILL #${ev.kill_num} hit orbit-alu (pid=${ev.pid}); blank CPU respawned`, "kill");
       break;
+
     case "alu_boot":
-      pushLog(`orbit-alu online (pid=${ev.pid}) — 0 bytes persistent RAM`, "info");
+      pushLog(`orbit-alu online (pid=${ev.pid}, 0 bytes persistent RAM)`, "info");
       break;
+
     case "star_committed":
       if (ev.reg_hex) state.regHex = ev.reg_hex;
-      pushLog(`STAR COMMITTED! Day ${ev.day} = ${ev.answer} (${ev.steps} steps)`, "star");
+      pushLog(`Star committed: Day ${ev.day} = ${ev.answer} (${ev.steps} steps)`, "star");
       break;
+
     case "workspace_step":
       if (ev.reg_hex) state.regHex = ev.reg_hex;
       break;
+
     case "ota_hop":
       state.nodeVersions[ev.region_id] = ev.version;
-      pushLog(`GOLDEN WAVE OTA: ${ev.region.toUpperCase()} flipped to v${ev.version} (zero SSH)`, "ota");
+      pushLog(`Golden Wave OTA: ${ev.region.toUpperCase()} -> v${ev.version}`, "ota");
       pendingPulses.push({ t: "ota", f: ev.region_id, to: (ev.region_id + 1) % 4 });
       break;
+
     case "ota_complete":
       state.nodeVersions[0] = ev.version;
-      pushLog(`GOLDEN WAVE v${ev.version} circled Earth in ${ev.rtt_ms}ms!`, "ota");
+      pushLog(`Golden Wave v${ev.version} circled Earth in ${ev.rtt_ms} ms`, "ota");
       break;
   }
-});
+}
 
+function renderMetrics() {
+  return [
+    `orbit_heartbeat_alive ${state.alive ? 1 : 0}`,
+    `orbit_laps_total ${state.lap}`,
+    `orbit_rtt_ms ${state.rttMs}`,
+    `orbit_dwell_us ${state.dwellUs}`,
+    `orbit_photon_duty_pct ${state.photonDutyPct}`,
+    `orbit_ecc_heals_total ${state.eccHeals}`,
+    `orbit_alu_kills_survived_total ${state.killsSurvived}`,
+    `orbit_stars_count ${state.stars}`,
+    `orbit_viewers_connected ${clients.size}`,
+  ].join("\n") + "\n";
+}
+
+// Passive UDP telemetry tap
+const udp = dgram.createSocket("udp4");
+udp.on("message", (msg) => {
+  try {
+    handleTelemetryEvent(JSON.parse(msg.toString("utf8")));
+  } catch {
+    // Ignore malformed datagrams.
+  }
+});
 udp.bind(UDP_PORT, UDP_BIND, () => {
-  console.log(`[mission-control] Passive UDP tap listening on ${UDP_BIND}:${UDP_PORT}`);
+  console.log(`[mission-control] passive UDP tap on ${UDP_BIND}:${UDP_PORT}`);
 });
 
-// 10 Hz coalesced fan-out loop (single Buffer allocation shared across all viewers!)
+// 10 Hz coalesced pulse fan-out (single Buffer shared across all viewers)
 setInterval(() => {
-  if (pendingPulses.length > 0 && clients.size > 0) {
-    const batchBuf = Buffer.from(`event: batch\ndata: ${JSON.stringify(pendingPulses)}\n\n`);
-    pendingPulses = [];
-    writeToAllClients(batchBuf);
-  } else {
-    pendingPulses = [];
+  if (pendingPulses.length === 0) return;
+  const batch = pendingPulses;
+  pendingPulses = [];
+  if (clients.size > 0) {
+    broadcastBuffer(Buffer.from(`event: batch\ndata: ${JSON.stringify(batch)}\n\n`));
   }
 }, 100);
 
-// 2 Hz state snapshot & flatline check
+// 2 Hz snapshot broadcast and flatline monitor
 setInterval(() => {
-  if (state.alive && Date.now() - state.lastHeartbeatTs > 2500) {
+  if (state.alive && Date.now() - state.lastHeartbeatTs > FLATLINE_TIMEOUT_MS) {
     state.alive = false;
-    pushLog("HEARTBEAT FLATLINE DETECTED (>2.5s without planetary return)", "kill");
+    pushLog("Heartbeat flatline (>2.5s without planetary return)", "kill");
   }
   refreshCachedBuffers();
   if (clients.size > 0) {
-    writeToAllClients(cachedSnapshotSseBuf);
+    broadcastBuffer(cachedSnapshotSseBuf);
   }
 }, 500);
 
-// 2. Public Read-Only HTTP + SSE Server
+// Public read-only HTTP + SSE server
 const indexHtmlBuf = fs.readFileSync(path.join(__dirname, "index.html"));
 refreshCachedBuffers();
 
@@ -193,19 +236,8 @@ const server = http.createServer((req, res) => {
   }
 
   if (url === "/metrics") {
-    const metrics = [
-      `orbit_heartbeat_alive ${state.alive ? 1 : 0}`,
-      `orbit_laps_total ${state.lap}`,
-      `orbit_rtt_ms ${state.rttMs}`,
-      `orbit_dwell_us ${state.dwellUs}`,
-      `orbit_photon_duty_pct ${state.photonDutyPct}`,
-      `orbit_ecc_heals_total ${state.eccHeals}`,
-      `orbit_alu_kills_survived_total ${state.killsSurvived}`,
-      `orbit_stars_count ${state.stars}`,
-      `orbit_viewers_connected ${clients.size}`,
-    ].join("\n") + "\n";
     res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4" });
-    res.end(metrics);
+    res.end(renderMetrics());
     return;
   }
 
@@ -247,5 +279,5 @@ const server = http.createServer((req, res) => {
 
 server.keepAliveTimeout = 65000;
 server.listen(HTTP_PORT, "0.0.0.0", () => {
-  console.log(`[mission-control] Public observatory live at http://0.0.0.0:${HTTP_PORT} (max_clients=${MAX_CLIENTS})`);
+  console.log(`[mission-control] observatory on http://0.0.0.0:${HTTP_PORT} (max_clients=${MAX_CLIENTS})`);
 });

@@ -1,14 +1,14 @@
-# ORBIT
+# World Wide RAM (`ORBIT`)
 
-**A computer with zero RAM and zero hard drive.**
+*Every byte takes the scenic route.*
 
-Its 16-byte register file rides directly inside circulating packet headers (`@reg`), its main RAM is mid-flight photons orbiting Earth through undersea fiber-optic cables (`@ocean`), a chaos assassin can `kill -9` the local CPU at any instant without losing state, updates circle the planet in ~350ms without SSH, and its heartbeat must stay alive nonstop for all 25 days of Advent of Code.
+A zero-RAM, zero-disk planetary delay-line computer and programming language built for Advent of Code. Program state never lives in local memory—its 16-byte register file (`@reg`) rides inside packet headers, its main memory (`@ocean`) circulates continuously around Earth as 4+2 Reed-Solomon UDP shards across undersea cables, the local CPU survives `kill -9` at any instant, and updates roll around the globe in ~350 ms without SSH.
 
 ---
 
-## How It Works
+## Architecture
 
-```
+```text
                  ┌───────────────────────────────────────────┐
                  │  L3 MAIN RAM (@ocean, ~2 MB @ ~350ms RTT) │
                  │  4+2 Dual-Ring Reed-Solomon UDP Photons   │
@@ -17,7 +17,7 @@ Its 16-byte register file rides directly inside circulating packet headers (`@re
       ┌──────────────┐    85ms    ┌────┴──────┐    120ms    ┌───────────┐
       │  HOME (ALU)  │ ─────────▶ │ FRANKFURT │ ──────────▶ │   TOKYO   │
       │  0 B local   │ ◀───────── │ reflector │ ◀────────── │ reflector │
-      │ `kill -9`ed! │    110ms   └───────────┘    110ms    └─────┬─────┘
+      │ `kill -9`ed  │    110ms   └───────────┘    110ms    └─────┬─────┘
       └──────────────┘                                            │
                                                                   ▼
                                                             ┌───────────┐
@@ -26,28 +26,29 @@ Its 16-byte register file rides directly inside circulating packet headers (`@re
                                                             └───────────┘
 ```
 
-### Architecture & Infrastructure
-* **Zero External Rust Dependencies:** Pure-Rust GF(2^8) Cauchy Reed-Solomon (`4+2`), SHA-256 / HMAC-SHA256, lexer, parser, physics checker, bytecode compiler, stateless VM, and UDP reflectors — builds in `<1s`.
+### Design Principles
+* **Zero External Rust Dependencies:** Pure-Rust GF(2^8) Cauchy Reed-Solomon (`4+2`), FIPS 180-4 SHA-256 / RFC 2104 HMAC-SHA256, `.orb` lexer/parser/checker/compiler, stateless VM, and UDP reflectors. Builds in ~1 second and is small enough to read cover-to-cover.
 * **Compile-Time Physics & `kill -9` Checker (`orbit-lang`):**
-  * `@reg` is capped at **16 bytes** (in-packet L1 register header). Exceeding it fails compilation (`E042`).
-  * Declaring unannotated local RAM fails compilation (`E009`).
-* **Real Stakes (No Artificial Cloud Healers):** Bounce nodes are strictly zero-buffer stateless forwarders. Keeping the Dual-Chamber Heartbeat alive for 25 straight days relies on real Reed-Solomon fault tolerance + careful live operations.
-* **Nix + IaC + CI/CD:**
-  * [`flake.nix`](flake.nix) builds reproducible Rust packages, a declarative **NixOS reflector module**, and a reproducible **OCI container image** for Mission Control.
-  * [`infra/opentofu`](infra/opentofu) provisions the 3 bare-VPS reflectors with UDP-only firewall rules (zero K8s overhead on the fiber path).
-  * [`infra/k8s/mission-control.yaml`](infra/k8s/mission-control.yaml) scales the **public read-only Mission Control viewer tier** (`2 → 10` pods via HPA, 10 Hz coalesced SSE fan-out, slow-client backpressure protection, `/healthz` + `/metrics`).
-  * [`.github/workflows`](.github/workflows) runs CI (`cargo test`, release build, compiler checks, Node syntax) and CD (checksummed release binaries + Nix-built GHCR OCI image on tags).
+  * `@reg` is capped at **16 bytes** (in-packet L1 register header; overflow emits `E042`).
+  * Unannotated top-level local variables fail compilation (`E009`) because they would vanish on `kill -9`.
+* **Real Stakes:** Reflectors are pure zero-buffer forwarders—no hidden cloud memory, no disk checkpoints. Keeping the Dual-Chamber Heartbeat alive for 25 straight days depends on real Reed-Solomon erasure coding and live operational discipline.
+* **Nix + OpenTofu + K8s + CI/CD:**
+  * [`flake.nix`](flake.nix) builds reproducible Rust packages, a declarative NixOS reflector module, and an OCI container image for Mission Control.
+  * [`infra/opentofu`](infra/opentofu) provisions the GCP Premium Tier Global VPC, 3 bare-VM reflectors (Frankfurt, Tokyo, Sydney), and Mission Control with automatic Caddy HTTPS.
+  * [`infra/k8s/mission-control.yaml`](infra/k8s/mission-control.yaml) scales the public read-only observatory (`2 -> 10` pods via HPA) if traffic spikes.
+  * [`.github/workflows`](.github/workflows) runs CI (`cargo fmt --check`, `-D warnings` tests/build, compiler checks, Node syntax) and tagged CD releases.
 
 ---
 
-## 1-Command Local Quickstart
+## Quickstart (Local 4-Continent Digital Twin)
 
 ```bash
 # Optional: copy orbit.env.example -> .orbit.env to customize defaults
 ./orbit-demo.sh
 ```
 
-Then in a second terminal:
+Open `http://localhost:8080` for the hand-typed 1994-style **World Wide RAM** observatory, then try in a second terminal:
+
 ```bash
 ./target/release/orbit status
 ./target/release/orbit check examples/day0_sum.orb
@@ -65,13 +66,13 @@ Then in a second terminal:
 
 | Path | Description |
 | :--- | :--- |
-| [`crates/orbit-proto`](crates/orbit-proto) | Wire format, source-routed itinerary headers, GF(2^8) Reed-Solomon, SHA-256 / HMAC-SHA256 |
+| [`crates/orbit-proto`](crates/orbit-proto) | Wire format, source-routed itineraries, GF(2^8) Reed-Solomon, SHA-256 / HMAC-SHA256 |
 | [`crates/orbit-lang`](crates/orbit-lang) | `.orb` compiler, `@reg`/`@regional`/`@ocean` physics checker, `kill -9` checker, `.orbc` emitter |
-| [`crates/orbit-vm`](crates/orbit-vm) | Stateless `orbit-alu` executor + `orbit-assassin` (`SIGKILL` supervisor) |
-| [`crates/orbit-reflector`](crates/orbit-reflector) | Eternal zero-buffer bounce node + Golden Wave OTA + signed live route splicing |
+| [`crates/orbit-vm`](crates/orbit-vm) | Stateless `orbit-alu` executor and `orbit-assassin` (`SIGKILL` supervisor) |
+| [`crates/orbit-reflector`](crates/orbit-reflector) | Eternal zero-buffer bounce node, Golden Wave OTA, and signed route splicing |
 | [`crates/orbit-sim`](crates/orbit-sim) | Local 4-continent Digital Twin |
-| [`crates/orbit-cli`](crates/orbit-cli) | `orbit` CLI with `.orbit.env` / `ORBIT_*` auto-config & `--format ints\|ascii` |
-| [`mission-control`](mission-control) | High-scale read-only telemetry fan-out server (`:8080`, `/events`, `/api/state`, `/healthz`, `/metrics`) |
-| [`infra/opentofu`](infra/opentofu) | OpenTofu IaC for bare global reflector VPSes (UDP-only firewall, zero SSH post-Day 0) |
-| [`infra/k8s`](infra/k8s) | Kubernetes Deployment + HPA for scaling the public read-only observatory |
-| [`flake.nix`](flake.nix) | Nix packages, devShell, `nixosModules.reflector`, and reproducible OCI container image |
+| [`crates/orbit-cli`](crates/orbit-cli) | `orbit` CLI (`check`, `compile`, `ignite`, `inject`, `hibernate`, `wake`, `reroute`, `abort`, `deploy-wave`, `status`) |
+| [`mission-control`](mission-control) | High-scale read-only telemetry fan-out server (`:8080`) and 1994-style HTML observatory |
+| [`infra/opentofu`](infra/opentofu) | GCP Premium Tier OpenTofu IaC (Global VPC + Frankfurt/Tokyo/Sydney + Caddy Mission Control) |
+| [`infra/k8s`](infra/k8s) | Kubernetes Deployment + HPA for horizontally scaling the public observatory |
+| [`flake.nix`](flake.nix) | Reproducible Nix packages, devShell, `nixosModules.reflector`, and OCI image |

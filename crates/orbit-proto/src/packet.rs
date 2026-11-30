@@ -1,19 +1,49 @@
+//! Binary packet format for source-routed planetary delay-line memory.
+//!
+//! Every ORBIT datagram fits inside a single 1,280-byte IPv6/Ethernet-safe MTU
+//! so undersea hops never fragment packets:
+//!
+//! ```text
+//!  0      4   5    6    7      8       10          12        20
+//! +------+---+----+----+------+-------+-----------+---------+----------+
+//! | ORB0 | v |kind|tier| dir  |ring_id|payload_len|   lap   |stripe_id |
+//! +------+---+----+----+------+-------+-----------+---------+----------+
+//!  24     25   26   27    28   29..32     32             36        44
+//! +------+----+----+-----+----+------+--------------+--------------+
+//! |shard | k  | m  |hops |idx | pad  |total_dwell_us| lap_start_ms |
+//! +------+----+----+-----+----+------+--------------+--------------+
+//!  44..108                                  108..112    112..112+len
+//! +----------------------------------------+-----------+--------------+
+//! |         RouteHop itinerary (8 x 8 B)   |   CRC32   |   payload    |
+//! +----------------------------------------+-----------+--------------+
+//! ```
+
 pub const MAGIC: [u8; 4] = *b"ORB0";
 pub const PROTO_VERSION: u8 = 1;
 pub const MAX_HOPS: usize = 8;
 pub const MAX_PAYLOAD: usize = 1024;
 pub const HEADER_SIZE: usize = 112;
 
+/// Ring 0 carries the permanent 25-day heartbeat and solved-star archive.
 pub const RING_HEARTBEAT: u16 = 0;
+/// Rings 1..=65535 carry ephemeral daily puzzle workspaces.
 pub const RING_WORKSPACE_BASE: u16 = 1;
 
-/// L1 in-packet register header budget: 16 bytes riding directly inside circulating packets.
+/// Standard 4+2 Reed-Solomon stripe geometry used across the planetary ring.
+pub const DEFAULT_SHARD_LEN: usize = 512;
+pub const DEFAULT_DATA_SHARDS: usize = 4;
+pub const DEFAULT_PARITY_SHARDS: usize = 2;
+pub const DEFAULT_TOTAL_SHARDS: usize = DEFAULT_DATA_SHARDS + DEFAULT_PARITY_SHARDS;
+pub const DEFAULT_STRIPE_LEN: usize = DEFAULT_SHARD_LEN * DEFAULT_DATA_SHARDS;
+
+/// L1 in-packet register header budget (rides inline inside every workspace stripe).
 pub const REG_CAPACITY_BYTES: usize = 16;
-/// Regional L2 BDP budget (~25ms @ 20 Mbps after RS parity).
+/// Regional L2 bandwidth-delay budget (~25 ms RTT at 20 Mbps after parity).
 pub const REGIONAL_CAPACITY_BYTES: usize = 48 * 1024;
-/// Transoceanic L3 BDP budget (~400ms @ 50 Mbps after RS parity).
+/// Transoceanic L3 bandwidth-delay budget (~400 ms RTT at 50 Mbps after parity).
 pub const OCEAN_CAPACITY_BYTES: usize = 2 * 1024 * 1024;
 
+/// Physical memory tiers enforced at compile time by `orbit-lang`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum MemoryTier {
@@ -49,6 +79,7 @@ impl MemoryTier {
     }
 }
 
+/// Discriminator for ORBIT datagram payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum PacketKind {
@@ -74,6 +105,7 @@ impl PacketKind {
     }
 }
 
+/// One stop along a packet's source-routed planetary itinerary (8 bytes on wire).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RouteHop {
     pub ipv4: [u8; 4],
@@ -109,7 +141,7 @@ impl RouteHop {
     }
 }
 
-/// 16-byte L1 Register File ("@reg"): rides directly inside circulating orbital packet headers.
+/// Fixed 16-byte L1 register file (`@reg`) carried inside orbital packets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RegFile {
     pub phase: u8,
@@ -121,29 +153,32 @@ pub struct RegFile {
 
 impl RegFile {
     pub fn to_bytes(&self) -> [u8; 16] {
-        let mut b = [0u8; 16];
-        b[0] = self.phase;
-        b[1] = self.round;
-        b[2..4].copy_from_slice(&self.flags.to_be_bytes());
-        b[4..8].copy_from_slice(&self.r0.to_be_bytes());
-        b[8..16].copy_from_slice(&self.accum.to_be_bytes());
-        b
+        let mut out = [0u8; 16];
+        out[0] = self.phase;
+        out[1] = self.round;
+        out[2..4].copy_from_slice(&self.flags.to_be_bytes());
+        out[4..8].copy_from_slice(&self.r0.to_be_bytes());
+        out[8..16].copy_from_slice(&self.accum.to_be_bytes());
+        out
     }
 
-    pub fn from_bytes(b: &[u8; 16]) -> Self {
+    pub fn from_bytes(inp: &[u8; 16]) -> Self {
         Self {
-            phase: b[0],
-            round: b[1],
-            flags: u16::from_be_bytes([b[2], b[3]]),
-            r0: u32::from_be_bytes([b[4], b[5], b[6], b[7]]),
+            phase: inp[0],
+            round: inp[1],
+            flags: u16::from_be_bytes([inp[2], inp[3]]),
+            r0: u32::from_be_bytes([inp[4], inp[5], inp[6], inp[7]]),
             accum: i64::from_be_bytes([
-                b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+                inp[8], inp[9], inp[10], inp[11], inp[12], inp[13], inp[14], inp[15],
             ]),
         }
     }
 }
 
-/// Persistent 25-day Heartbeat Payload (Ring 0) — lives ONLY in circulating photons!
+/// Persistent Ring 0 payload carrying uptime, counters, and all 25 AoC answers.
+///
+/// This structure is never written to disk; it exists only while circulating
+/// between reflectors as Reed-Solomon shards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeartbeatPayload {
     pub born_epoch_ms: u64,
@@ -153,7 +188,7 @@ pub struct HeartbeatPayload {
     pub active_day: u8,
     pub ota_version: u8,
     pub star_mask: u32,
-    pub stars: [i64; 25], // 25 days of AoC answers orbiting Earth!
+    pub stars: [i64; 25],
 }
 
 impl Default for HeartbeatPayload {
@@ -172,7 +207,7 @@ impl Default for HeartbeatPayload {
 }
 
 impl HeartbeatPayload {
-    pub const SIZE: usize = 8 + 8 + 8 + 4 + 1 + 1 + 2 + 4 + (25 * 8); // 236 bytes
+    pub const SIZE: usize = 36 + (25 * 8); // 236 bytes
 
     pub fn encode(&self, out: &mut [u8]) -> usize {
         out[0..8].copy_from_slice(&self.born_epoch_ms.to_be_bytes());
@@ -183,9 +218,9 @@ impl HeartbeatPayload {
         out[29] = self.ota_version;
         out[30..32].copy_from_slice(&[0u8; 2]);
         out[32..36].copy_from_slice(&self.star_mask.to_be_bytes());
-        for (i, s) in self.stars.iter().enumerate() {
+        for (i, star) in self.stars.iter().enumerate() {
             let off = 36 + i * 8;
-            out[off..off + 8].copy_from_slice(&s.to_be_bytes());
+            out[off..off + 8].copy_from_slice(&star.to_be_bytes());
         }
         Self::SIZE
     }
@@ -195,9 +230,9 @@ impl HeartbeatPayload {
             return None;
         }
         let mut stars = [0i64; 25];
-        for i in 0..25 {
+        for (i, slot) in stars.iter_mut().enumerate() {
             let off = 36 + i * 8;
-            stars[i] = i64::from_be_bytes(inp[off..off + 8].try_into().ok()?);
+            *slot = i64::from_be_bytes(inp[off..off + 8].try_into().ok()?);
         }
         Some(Self {
             born_epoch_ms: u64::from_be_bytes(inp[0..8].try_into().ok()?),
@@ -212,21 +247,24 @@ impl HeartbeatPayload {
     }
 }
 
-/// Cryptographically signed "Golden Wave" Planetary OTA payload (zero SSH!)
+/// Authenticated "Golden Wave" payload for zero-SSH rolling updates across reflectors.
+///
+/// Each reflector verifies `mac` and a strictly increasing `nonce`, flips its
+/// active version slot, sets its bit in `applied_mask`, and forwards the wave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OtaWavePayload {
     pub target_version: u8,
     pub flags: u8,
     pub nonce: u64,
-    pub applied_mask: u8, // bitmask of continents that flipped live!
+    pub applied_mask: u8,
     pub config_bytes: [u8; 32],
-    pub mac: [u8; 32], // HMAC-SHA256 over target_version || flags || nonce || config_bytes
+    pub mac: [u8; 32],
 }
 
 impl OtaWavePayload {
-    pub const SIZE: usize = 1 + 1 + 8 + 1 + 1 + 32 + 32; // 76 bytes
+    pub const SIZE: usize = 76;
 
-    pub fn signing_body(&self) -> [u8; 42] {
+    fn signing_body(&self) -> [u8; 42] {
         let mut body = [0u8; 42];
         body[0] = self.target_version;
         body[1] = self.flags;
@@ -275,12 +313,13 @@ impl OtaWavePayload {
     }
 }
 
+/// Signed in-band control actions executed without SSH.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ControlAction {
-    /// Rewrite the source-routed itinerary of `target_ring_id` mid-flight (hibernate / wake / reroute).
+    /// Rewrite the itinerary of `target_ring_id` mid-flight (hibernate, wake, reroute).
     SpliceRoute = 1,
-    /// Cleanly flush/drop all circulating packets of `target_ring_id` (e.g. abort buggy Ring 1).
+    /// Drain all circulating packets on `target_ring_id` (e.g., abort a stuck workspace).
     AbortRing = 2,
 }
 
@@ -294,7 +333,7 @@ impl ControlAction {
     }
 }
 
-/// Cryptographically signed zero-SSH control packet for live route changes (hibernate/wake/reroute/abort).
+/// Authenticated control packet payload (108 bytes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ControlPayload {
     pub action: ControlAction,
@@ -306,7 +345,7 @@ pub struct ControlPayload {
 }
 
 impl ControlPayload {
-    pub const SIZE: usize = 1 + 2 + 1 + 8 + (MAX_HOPS * 8) + 32; // 108 bytes
+    pub const SIZE: usize = 12 + (MAX_HOPS * 8) + 32; // 108 bytes
 
     fn signing_body(&self) -> [u8; 76] {
         let mut body = [0u8; 76];
@@ -314,9 +353,9 @@ impl ControlPayload {
         body[1..3].copy_from_slice(&self.target_ring_id.to_be_bytes());
         body[3] = self.hop_count;
         body[4..12].copy_from_slice(&self.nonce.to_be_bytes());
-        for i in 0..MAX_HOPS {
+        for (i, hop) in self.hops.iter().enumerate() {
             let mut hbuf = [0u8; 8];
-            self.hops[i].encode(&mut hbuf);
+            hop.encode(&mut hbuf);
             body[12 + i * 8..20 + i * 8].copy_from_slice(&hbuf);
         }
         body
@@ -348,9 +387,9 @@ impl ControlPayload {
         let hop_count = inp[3];
         let nonce = u64::from_be_bytes(inp[4..12].try_into().ok()?);
         let mut hops = [RouteHop::default(); MAX_HOPS];
-        for i in 0..MAX_HOPS {
+        for (i, slot) in hops.iter_mut().enumerate() {
             let hbuf: [u8; 8] = inp[12 + i * 8..20 + i * 8].try_into().ok()?;
-            hops[i] = RouteHop::decode(&hbuf);
+            *slot = RouteHop::decode(&hbuf);
         }
         let mut mac = [0u8; 32];
         mac.copy_from_slice(&inp[76..108]);
@@ -365,13 +404,14 @@ impl ControlPayload {
     }
 }
 
-/// Source-Routed ORBIT Wire Packet (<= 1136 bytes total, zero heap allocation).
+/// Source-routed ORBIT datagram with fixed stack-allocated payload buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OrbitPacket {
     pub ring_id: u16,
     pub kind: PacketKind,
     pub tier: MemoryTier,
-    pub route_dir: u8, // 0 = Eastbound, 1 = Westbound
+    /// `0` for Eastbound traversal, `1` for Westbound dual-ring interleave.
+    pub route_dir: u8,
     pub lap: u64,
     pub stripe_id: u32,
     pub shard_idx: u8,
@@ -379,6 +419,7 @@ pub struct OrbitPacket {
     pub parity_shards: u8,
     pub hop_count: u8,
     pub hop_idx: u8,
+    /// Accumulated silicon processing time (microseconds) across hops on this lap.
     pub total_dwell_us: u32,
     pub lap_start_ms: u64,
     pub hops: [RouteHop; MAX_HOPS],
@@ -411,12 +452,10 @@ impl Default for OrbitPacket {
 
 impl OrbitPacket {
     pub fn set_route(&mut self, route: &[RouteHop]) {
-        let n = route.len().min(MAX_HOPS);
-        self.hop_count = n as u8;
+        let count = route.len().min(MAX_HOPS);
+        self.hop_count = count as u8;
         self.hop_idx = 0;
-        for i in 0..n {
-            self.hops[i] = route[i];
-        }
+        self.hops[..count].copy_from_slice(&route[..count]);
     }
 
     pub fn current_hop(&self) -> Option<RouteHop> {
@@ -431,8 +470,9 @@ impl OrbitPacket {
         if self.hop_count == 0 {
             return None;
         }
-        self.hop_idx = ((self.hop_idx as usize + 1) % (self.hop_count as usize)) as u8;
-        Some(self.hops[self.hop_idx as usize])
+        let next = (self.hop_idx as usize + 1) % (self.hop_count as usize);
+        self.hop_idx = next as u8;
+        Some(self.hops[next])
     }
 
     pub fn encode(&self, buf: &mut [u8]) -> Option<usize> {
@@ -458,18 +498,15 @@ impl OrbitPacket {
         buf[32..36].copy_from_slice(&self.total_dwell_us.to_be_bytes());
         buf[36..44].copy_from_slice(&self.lap_start_ms.to_be_bytes());
 
-        // 44..108 = 8 hops * 8 bytes = 64 bytes
-        for i in 0..MAX_HOPS {
+        for (i, hop) in self.hops.iter().enumerate() {
             let off = 44 + i * 8;
             let mut hbuf = [0u8; 8];
-            self.hops[i].encode(&mut hbuf);
+            hop.encode(&mut hbuf);
             buf[off..off + 8].copy_from_slice(&hbuf);
         }
 
-        // Payload starts at 112
         buf[HEADER_SIZE..HEADER_SIZE + plen].copy_from_slice(&self.payload[..plen]);
 
-        // CRC32 over [0..108] + payload stored at [108..112]
         let crc = crc32_packet(&buf[0..108], &buf[HEADER_SIZE..HEADER_SIZE + plen]);
         buf[108..112].copy_from_slice(&crc.to_be_bytes());
 
@@ -495,10 +532,10 @@ impl OrbitPacket {
         let tier = MemoryTier::from_u8(buf[6])?;
 
         let mut hops = [RouteHop::default(); MAX_HOPS];
-        for i in 0..MAX_HOPS {
+        for (i, slot) in hops.iter_mut().enumerate() {
             let off = 44 + i * 8;
             let hbuf: [u8; 8] = buf[off..off + 8].try_into().ok()?;
-            hops[i] = RouteHop::decode(&hbuf);
+            *slot = RouteHop::decode(&hbuf);
         }
 
         let mut payload = [0u8; MAX_PAYLOAD];
@@ -525,6 +562,7 @@ impl OrbitPacket {
     }
 }
 
+/// IEEE 802.3 CRC-32 over the fixed header prefix and payload bytes.
 fn crc32_packet(hdr: &[u8], payload: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
     for &b in hdr.iter().chain(payload.iter()) {
@@ -535,4 +573,90 @@ fn crc32_packet(hdr: &[u8], payload: &[u8]) -> u32 {
         }
     }
     !crc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn packet_round_trip_and_crc_tamper_rejection() {
+        let mut pkt = OrbitPacket::default();
+        pkt.ring_id = 3;
+        pkt.kind = PacketKind::DataShard;
+        pkt.lap = 42;
+        pkt.set_route(&[
+            RouteHop::new([127, 0, 0, 1], 9000, 0),
+            RouteHop::new([127, 0, 0, 1], 9101, 1),
+        ]);
+        pkt.payload[..5].copy_from_slice(b"hello");
+        pkt.payload_len = 5;
+
+        let mut wire = [0u8; 256];
+        let len = pkt.encode(&mut wire).unwrap();
+        let decoded = OrbitPacket::decode(&wire[..len]).unwrap();
+        assert_eq!(decoded.ring_id, 3);
+        assert_eq!(decoded.lap, 42);
+        assert_eq!(&decoded.payload[..5], b"hello");
+
+        // Flip one payload bit and verify CRC rejects the corrupted packet.
+        wire[HEADER_SIZE] ^= 0x01;
+        assert!(OrbitPacket::decode(&wire[..len]).is_none());
+    }
+
+    #[test]
+    fn heartbeat_and_signed_control_round_trips() {
+        let mut hb = HeartbeatPayload::default();
+        hb.born_epoch_ms = 1_700_000_000_000;
+        hb.total_laps = 999;
+        hb.stars[0] = 83_730;
+        hb.star_mask = 1;
+
+        let mut buf = [0u8; HeartbeatPayload::SIZE];
+        hb.encode(&mut buf);
+        assert_eq!(HeartbeatPayload::decode(&buf).unwrap(), hb);
+
+        let mut ctrl = ControlPayload {
+            action: ControlAction::SpliceRoute,
+            target_ring_id: RING_HEARTBEAT,
+            hop_count: 2,
+            nonce: 77,
+            hops: [RouteHop::default(); MAX_HOPS],
+            mac: [0u8; 32],
+        };
+        ctrl.hops[0] = RouteHop::new([10, 0, 0, 1], 9101, 1);
+        ctrl.hops[1] = RouteHop::new([10, 0, 0, 2], 9102, 2);
+        ctrl.sign(b"test-secret");
+
+        let mut cbuf = [0u8; ControlPayload::SIZE];
+        ctrl.encode(&mut cbuf);
+        let decoded = ControlPayload::decode(&cbuf).unwrap();
+        assert!(decoded.verify(b"test-secret"));
+        assert!(!decoded.verify(b"wrong-secret"));
+    }
+
+    #[test]
+    fn ota_wave_signature_verification() {
+        let mut wave = OtaWavePayload {
+            target_version: 2,
+            flags: 0,
+            nonce: 12345,
+            applied_mask: 0,
+            config_bytes: [0u8; 32],
+            mac: [0u8; 32],
+        };
+        wave.sign(b"ota-key");
+        let mut buf = [0u8; OtaWavePayload::SIZE];
+        wave.encode(&mut buf);
+
+        let mut decoded = OtaWavePayload::decode(&buf).unwrap();
+        assert!(decoded.verify(b"ota-key"));
+
+        // Modifying applied_mask during transit is allowed; target_version is signed.
+        decoded.applied_mask |= 0b0010;
+        assert!(decoded.verify(b"ota-key"));
+
+        decoded.target_version = 9;
+        assert!(!decoded.verify(b"ota-key"));
+    }
 }

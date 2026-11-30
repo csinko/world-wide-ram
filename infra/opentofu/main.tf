@@ -12,7 +12,7 @@
 #     -var="project_id=your-gcp-project" \
 #     -var="orbit_secret=$(openssl rand -hex 32)" \
 #     -var="release_base_url=https://github.com/<you>/orbit/releases/download/v0.1.0" \
-#     -var="domain=earthram.dev"
+#     -var="domain=worldwideram.com"
 
 terraform {
   required_version = ">= 1.6.0"

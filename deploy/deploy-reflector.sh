@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Deploy the eternal 15-line source-routed `orbit-reflector` to a fresh Linux VPS on Day 0.
-# After Day 0, updates arrive exclusively via cryptographically signed Golden Wave OTA (zero SSH!).
+# Deploy the eternal source-routed `orbit-reflector` to a Linux VPS on Day 0.
+# After Day 0, route changes and updates arrive over UDP (zero SSH).
 #
 # Usage:
-#   ./deploy/deploy-reflector.sh <ssh-user@host> <region-name> <region-id> <mission-control-ip:9900> <ota-secret>
+#   ./deploy/deploy-reflector.sh <user@host> <region> <region-id> <telemetry-ip:port> <secret> [port]
 set -euo pipefail
 
 if [ "$#" -lt 5 ]; then
-  echo "Usage: $0 <user@host> <region-name> <region-id> <telemetry-ip:port> <ota-secret>"
-  echo "Example: $0 root@fra.example.com frankfurt 1 203.0.113.10:9900 my-secret"
+  echo "Usage: $0 <user@host> <region> <region-id> <telemetry-ip:port> <secret> [port]"
+  echo "Example: $0 root@fra.example.com frankfurt 1 203.0.113.10:9900 my-secret 9101"
   exit 1
 fi
 
@@ -33,13 +33,24 @@ scp "$BIN" "$HOST:/usr/local/bin/orbit-reflector"
 ssh "$HOST" bash -s <<EOF
 set -euo pipefail
 chmod +x /usr/local/bin/orbit-reflector
+
+cat >/etc/orbit.env <<ENV
+ORBIT_SECRET=$SECRET
+ORBIT_BIND=0.0.0.0:$PORT
+ORBIT_REGION=$REGION
+ORBIT_REGION_ID=$REGION_ID
+ORBIT_TELEMETRY=$TEL
+ENV
+chmod 600 /etc/orbit.env
+
 cat >/etc/systemd/system/orbit-reflector.service <<UNIT
 [Unit]
 Description=ORBIT Eternal Stateless Reflector ($REGION)
 After=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/orbit-reflector --bind 0.0.0.0:$PORT --region $REGION --region-id $REGION_ID --telemetry $TEL --ota-secret $SECRET
+EnvironmentFile=/etc/orbit.env
+ExecStart=/usr/local/bin/orbit-reflector
 Restart=always
 RestartSec=1
 MemoryMax=16M
@@ -47,9 +58,10 @@ MemoryMax=16M
 [Install]
 WantedBy=multi-user.target
 UNIT
+
 systemctl daemon-reload
 systemctl enable --now orbit-reflector
 systemctl status --no-pager orbit-reflector | head -n 12
 EOF
 
-echo "DONE! $REGION ($HOST:$PORT) is online. You can close SSH and push future upgrades via 'orbit deploy-wave'!"
+echo "Done: $REGION ($HOST:$PORT) is online."
