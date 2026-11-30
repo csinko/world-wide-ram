@@ -17,17 +17,26 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - name: Build release binaries
-        run: cargo build --release --workspace
+        run: RUSTFLAGS="-D warnings" cargo build --release --workspace
       - name: Package release artifacts
         run: |
           mkdir -p dist
-          cp target/release/orbit target/release/orbit-alu target/release/orbit-reflector target/release/orbit-sim dist/
+          cp target/release/orbit target/release/orbit-alu target/release/orbit-assassin target/release/orbit-reflector target/release/orbit-sim dist/
           (cd dist && sha256sum * > SHA256SUMS.txt)
-      - name: Upload artifacts
+      - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
           name: orbit-linux-x86_64
           path: dist/
+      - name: Publish GitHub Release (on tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/* \
+            --title "ORBIT ${GITHUB_REF_NAME}" \
+            --notes "Zero-RAM planetary delay-line computer binaries (x86_64-linux)." \
+            || gh release upload "${GITHUB_REF_NAME}" dist/* --clobber
 
   mission-control-image:
     runs-on: ubuntu-latest

@@ -1,30 +1,66 @@
 #!/usr/bin/env bash
+# Provisions the Iowa (us-central1) node running:
+#   1. `orbit-alu` on UDP :9000 (stateless planetary CPU, MemoryMax=16M)
+#   2. `orbit-mission-control` on HTTP :8080 / UDP :9900 (zero-disk ocean HTTP gateway)
+#   3. Caddy automatic HTTPS reverse proxy on :80 / :443
+#
+# Notice: index.html, RFC-0001.txt, and orbit.1 are NEVER saved to this server's disk.
+# They are served exclusively from passing Ring 2 ocean packets.
 set -euo pipefail
 
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq curl gnupg ca-certificates debian-keyring debian-archive-keyring apt-transport-https
 
-# Install Node 22 + Caddy (automatic HTTPS + high-concurrency reverse proxy)
+# Install Node 22 + Caddy
 curl -fsSL https://deb.nodesource.com/setup_22.x | bash -
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' > /etc/apt/sources.list.d/caddy-stable.list
 apt-get update -qq
 apt-get install -y -qq nodejs caddy
 
+# Install stateless orbit-alu binary from GitHub Releases
+curl -fsSL "${release_base_url}/orbit-alu" -o /usr/local/bin/orbit-alu
+chmod +x /usr/local/bin/orbit-alu
+
+# Install ONLY server.mjs (zero HTML/RFC files on disk!)
 mkdir -p /opt/orbit-mission-control
 curl -fsSL "${repo_raw_base}/server.mjs" -o /opt/orbit-mission-control/server.mjs
-curl -fsSL "${repo_raw_base}/index.html" -o /opt/orbit-mission-control/index.html
 
-cat >/etc/systemd/system/orbit-mission-control.service <<EOF
+cat >/etc/orbit-home.env <<EOF
+ORBIT_SECRET=${orbit_secret}
+ORBIT_BIND=0.0.0.0:9000
+ORBIT_HOME=127.0.0.1:9000
+ORBIT_TELEMETRY=127.0.0.1:9900
+ORBIT_HTTP_PORT=8080
+ORBIT_TEL_PORT=9900
+ORBIT_MAX_CLIENTS=${max_clients}
+EOF
+chmod 600 /etc/orbit-home.env
+
+cat >/etc/systemd/system/orbit-alu.service <<EOF
 [Unit]
-Description=ORBIT Public Mission Control Observatory
+Description=ORBIT Stateless Planetary ALU (Iowa / us-central1)
 After=network-online.target
 
 [Service]
-Environment=ORBIT_HTTP_PORT=8080
-Environment=ORBIT_TEL_PORT=9900
-Environment=ORBIT_MAX_CLIENTS=${max_clients}
+EnvironmentFile=/etc/orbit-home.env
+ExecStart=/usr/local/bin/orbit-alu
+Restart=always
+RestartSec=1
+MemoryMax=16M
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+cat >/etc/systemd/system/orbit-mission-control.service <<EOF
+[Unit]
+Description=ORBIT Zero-Disk Ocean HTTP Gateway & Telemetry Server
+After=network-online.target
+
+[Service]
+EnvironmentFile=/etc/orbit-home.env
 ExecStart=/usr/bin/node /opt/orbit-mission-control/server.mjs
 Restart=always
 RestartSec=2
@@ -48,5 +84,5 @@ $SITE_ADDR {
 EOF
 
 systemctl daemon-reload
-systemctl enable --now orbit-mission-control
+systemctl enable --now orbit-alu orbit-mission-control
 systemctl restart caddy

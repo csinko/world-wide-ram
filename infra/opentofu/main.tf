@@ -65,7 +65,7 @@ resource "google_compute_firewall" "mission_control_public" {
   }
   allow {
     protocol = "udp"
-    ports    = ["9900"]
+    ports    = ["9000", "9900"]
   }
 
   source_ranges = ["0.0.0.0/0"]
@@ -114,9 +114,11 @@ resource "google_compute_instance" "mission_control" {
   }
 
   metadata_startup_script = templatefile("${path.module}/mission-control-startup.sh.tftpl", {
-    domain         = var.domain
-    repo_raw_base  = var.repo_raw_base
-    max_clients    = var.max_viewers
+    domain           = var.domain
+    repo_raw_base    = var.repo_raw_base
+    release_base_url = var.release_base_url
+    orbit_secret     = var.orbit_secret
+    max_clients      = var.max_viewers
   })
 }
 
@@ -166,6 +168,11 @@ output "mission_control_ip" {
 
 output "mission_control_url" {
   value = var.domain != "" ? "https://${var.domain}" : "http://${google_compute_address.mission_control_ip.address}"
+}
+
+output "alu_home_endpoint" {
+  description = "Set as ORBIT_HOME in your local .orbit.env (us-central1 stateless ALU)"
+  value       = "${google_compute_address.mission_control_ip.address}:9000"
 }
 
 output "telemetry_endpoint" {
