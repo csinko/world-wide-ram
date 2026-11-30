@@ -72,16 +72,26 @@ EOF
 
 SITE_ADDR="${domain}"
 if [ -z "$SITE_ADDR" ]; then
-  SITE_ADDR=":80"
-fi
-
-cat >/etc/caddy/Caddyfile <<EOF
-$SITE_ADDR {
+  cat >/etc/caddy/Caddyfile <<EOF
+:80 {
   reverse_proxy 127.0.0.1:8080 {
     flush_interval -1
   }
 }
 EOF
+else
+  cat >/etc/caddy/Caddyfile <<EOF
+$SITE_ADDR {
+  reverse_proxy 127.0.0.1:8080 {
+    flush_interval -1
+  }
+}
+
+www.$SITE_ADDR {
+  redir https://$SITE_ADDR{uri} permanent
+}
+EOF
+fi
 
 systemctl daemon-reload
 systemctl enable --now orbit-alu orbit-mission-control
