@@ -81,6 +81,10 @@ if [ -z "$SITE_ADDR" ]; then
 EOF
 else
   cat >/etc/caddy/Caddyfile <<EOF
+{
+  email ops@$SITE_ADDR
+}
+
 $SITE_ADDR {
   reverse_proxy 127.0.0.1:8080 {
     flush_interval -1
