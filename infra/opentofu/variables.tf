@@ -45,3 +45,9 @@ variable "allow_ssh" {
   default     = false
   description = "Keep false post-Day 0 for 100% zero-SSH planetary operations"
 }
+
+variable "operator_cidr" {
+  type        = string
+  default     = ""
+  description = "Single operator IPv4 CIDR (e.g. 1.2.3.4/32) allowed to send UDP orbit CLI commands; leave blank to block all external UDP"
+}

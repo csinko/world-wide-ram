@@ -190,6 +190,8 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
         .parse()
         .expect("invalid --home ip:port");
     let route = parse_route_with_home(args, home, dotenv);
+    let entry: Option<SocketAddrV4> = cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv)
+        .map(|s| s.parse().expect("invalid --entry ip:port"));
 
     let now = now_ms();
     let hb = HeartbeatPayload {
@@ -207,6 +209,7 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
     launch_rs_stripe(
         &sock,
         &route,
+        entry,
         RING_HEARTBEAT,
         MemoryTier::Ocean,
         0,
@@ -217,6 +220,7 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
     launch_rs_stripe(
         &sock,
         &route,
+        entry,
         RING_HEARTBEAT,
         MemoryTier::Ocean,
         1,
@@ -248,6 +252,8 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
         .parse()
         .expect("invalid --home");
     let route = parse_route_with_home(args, home, dotenv);
+    let entry: Option<SocketAddrV4> = cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv)
+        .map(|s| s.parse().expect("invalid --entry ip:port"));
     let html_path = arg_val(args, "--html").unwrap_or_else(|| "mission-control/index.html".into());
     let rfc_path = arg_val(args, "--rfc").unwrap_or_else(|| "docs/RFC-0001.txt".into());
     let man_path = arg_val(args, "--man").unwrap_or_else(|| {
@@ -299,6 +305,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 launch_rs_stripe(
                     &sock,
                     &route,
+                    entry,
                     RING_WEB_CONTENT,
                     MemoryTier::Ocean,
                     stripe_id,
@@ -324,6 +331,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
             launch_rs_stripe(
                 &sock,
                 &route,
+                entry,
                 RING_GUESTBOOK,
                 MemoryTier::Ocean,
                 chamber_bit,
@@ -361,6 +369,8 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
         .and_then(|s| s.parse().ok())
         .unwrap_or(RING_WORKSPACE_BASE);
     let route = parse_route_with_home(args, home, dotenv);
+    let entry: Option<SocketAddrV4> = cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv)
+        .map(|s| s.parse().expect("invalid --entry ip:port"));
 
     let src = fs::read_to_string(orb_path).expect("failed to read .orb file");
     let (img, rep) = match compile_source(&src) {
@@ -402,6 +412,7 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
         launch_rs_stripe(
             &sock,
             &route,
+            entry,
             ring_id,
             MemoryTier::Ocean,
             idx as u32,
@@ -432,6 +443,8 @@ fn cmd_deploy_wave(args: &[String], dotenv: &DotEnv) {
         "orbit-day0-dev-secret",
     );
     let route = parse_route_with_home(args, home, dotenv);
+    let via_override: Option<SocketAddrV4> = cfg_opt(args, "--via", "ORBIT_VIA", dotenv)
+        .map(|s| s.parse().expect("invalid --via ip:port"));
 
     let now = now_ms();
     let mut wave = OtaWavePayload {
@@ -458,7 +471,8 @@ fn cmd_deploy_wave(args: &[String], dotenv: &DotEnv) {
     if let Some(next_hop) = pkt.advance_hop() {
         if let Some(len) = pkt.encode(&mut tx_buf) {
             let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind OTA UDP socket");
-            let dst = SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port);
+            let dst = via_override
+                .unwrap_or_else(|| SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port));
             let _ = sock.send_to(&tx_buf[..len], dst);
         }
     }
@@ -471,9 +485,10 @@ fn cmd_deploy_wave(args: &[String], dotenv: &DotEnv) {
 
 fn cmd_hibernate(args: &[String], dotenv: &DotEnv) {
     let via: SocketAddrV4 = arg_val(args, "--via")
+        .or_else(|| cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv))
         .unwrap_or_else(|| cfg(args, "--home", "ORBIT_HOME", dotenv, "127.0.0.1:9000"))
         .parse()
-        .expect("invalid --via/--home");
+        .expect("invalid --via/--entry/--home");
     let secret = cfg(
         args,
         "--secret",
@@ -680,9 +695,11 @@ fn send_signed_control(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn launch_rs_stripe(
     sock: &UdpSocket,
     route: &[RouteHop],
+    entry: Option<SocketAddrV4>,
     ring_id: u16,
     tier: MemoryTier,
     stripe_id: u32,
@@ -733,17 +750,24 @@ fn launch_rs_stripe(
         pkt.payload[..DEFAULT_SHARD_LEN].copy_from_slice(src);
         pkt.set_route(route);
 
-        // Interleave odd shards Westbound for dual-ring fault tolerance.
-        if shard_i % 2 == 1 && pkt.hop_count > 2 {
-            pkt.route_dir = 1;
-            let hc = pkt.hop_count as usize;
-            pkt.hops[1..hc].reverse();
-        }
-
-        if let Some(next_hop) = pkt.advance_hop() {
+        if let Some(entry_dst) = entry {
+            // Launch into a firewalled external entry point (e.g. Iowa ALU) carrying private VPC hops.
             if let Some(len) = pkt.encode(&mut tx_buf) {
-                let dst = SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port);
-                let _ = sock.send_to(&tx_buf[..len], dst);
+                let _ = sock.send_to(&tx_buf[..len], entry_dst);
+            }
+        } else {
+            // Interleave odd shards Westbound for dual-ring fault tolerance.
+            if shard_i % 2 == 1 && pkt.hop_count > 2 {
+                pkt.route_dir = 1;
+                let hc = pkt.hop_count as usize;
+                pkt.hops[1..hc].reverse();
+            }
+
+            if let Some(next_hop) = pkt.advance_hop() {
+                if let Some(len) = pkt.encode(&mut tx_buf) {
+                    let dst = SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port);
+                    let _ = sock.send_to(&tx_buf[..len], dst);
+                }
             }
         }
     }

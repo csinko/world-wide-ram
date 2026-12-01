@@ -42,19 +42,7 @@ resource "google_compute_network" "orbit_net" {
   auto_create_subnetworks = true
 }
 
-resource "google_compute_firewall" "reflector_udp" {
-  name    = "orbit-reflector-udp-only"
-  network = google_compute_network.orbit_net.name
-
-  allow {
-    protocol = "udp"
-    ports    = ["9101-9103"]
-  }
-
-  source_ranges = ["0.0.0.0/0"]
-  target_tags   = ["orbit-reflector"]
-}
-
+# Public internet: HTTPS/HTTP only on Iowa Mission Control (ZERO open UDP ports to 0.0.0.0/0).
 resource "google_compute_firewall" "mission_control_public" {
   name    = "orbit-mission-control-public"
   network = google_compute_network.orbit_net.name
@@ -63,13 +51,38 @@ resource "google_compute_firewall" "mission_control_public" {
     protocol = "tcp"
     ports    = ["80", "443"]
   }
-  allow {
-    protocol = "udp"
-    ports    = ["9000", "9900"]
-  }
 
   source_ranges = ["0.0.0.0/0"]
   target_tags   = ["orbit-mission-control"]
+}
+
+# Private Global VPC: inter-continent ring circulation & telemetry stay 100% inside Google's SDN.
+resource "google_compute_firewall" "internal_vpc_udp" {
+  name    = "orbit-internal-vpc-udp"
+  network = google_compute_network.orbit_net.name
+
+  allow {
+    protocol = "udp"
+    ports    = ["9000", "9101-9103", "9900"]
+  }
+
+  source_ranges = ["10.128.0.0/9"]
+  target_tags   = ["orbit-reflector", "orbit-mission-control"]
+}
+
+# Operator-only UDP entry (strictly a single /32 CIDR for orbit CLI commands; telemetry :9900 excluded).
+resource "google_compute_firewall" "operator_udp" {
+  count   = var.operator_cidr != "" ? 1 : 0
+  name    = "orbit-operator-udp"
+  network = google_compute_network.orbit_net.name
+
+  allow {
+    protocol = "udp"
+    ports    = ["9000", "9101-9103"]
+  }
+
+  source_ranges = [var.operator_cidr]
+  target_tags   = ["orbit-reflector", "orbit-mission-control"]
 }
 
 resource "google_compute_firewall" "optional_ssh" {
@@ -156,13 +169,13 @@ resource "google_compute_instance" "reflector" {
     region_id          = each.value.region_id
     port               = each.value.port
     orbit_secret       = var.orbit_secret
-    telemetry_endpoint = "${google_compute_address.mission_control_ip.address}:9900"
+    telemetry_endpoint = "${google_compute_instance.mission_control.network_interface[0].network_ip}:9900"
     reflector_url      = "${var.release_base_url}/orbit-reflector"
   })
 }
 
 output "mission_control_ip" {
-  description = "Point your domain's A record here (e.g. Cloudflare orange-cloud proxied)"
+  description = "Point your domain's A record here"
   value       = google_compute_address.mission_control_ip.address
 }
 
@@ -171,20 +184,30 @@ output "mission_control_url" {
 }
 
 output "alu_home_endpoint" {
-  description = "Set as ORBIT_HOME in your local .orbit.env (us-central1 stateless ALU)"
+  description = "Set as ORBIT_HOME in your local .orbit.env (Iowa internal VPC ALU IP)"
+  value       = "${google_compute_instance.mission_control.network_interface[0].network_ip}:9000"
+}
+
+output "alu_entry_endpoint" {
+  description = "Set as ORBIT_ENTRY in your local .orbit.env (firewalled external entry to Iowa ALU)"
   value       = "${google_compute_address.mission_control_ip.address}:9000"
 }
 
+output "frankfurt_via_endpoint" {
+  description = "Set as ORBIT_VIA in your local .orbit.env (firewalled external entry to Frankfurt reflector)"
+  value       = "${google_compute_address.reflector_ip["frankfurt"].address}:9101"
+}
+
 output "telemetry_endpoint" {
-  description = "Set as ORBIT_TELEMETRY in your local .orbit.env"
-  value       = "${google_compute_address.mission_control_ip.address}:9900"
+  description = "Internal VPC telemetry endpoint (not exposed publicly)"
+  value       = "${google_compute_instance.mission_control.network_interface[0].network_ip}:9900"
 }
 
 output "reflector_hops" {
-  description = "Set as ORBIT_HOPS in your local .orbit.env"
+  description = "Set as ORBIT_HOPS in your local .orbit.env (private Global VPC IPs)"
   value = join(",", [
-    "1@${google_compute_address.reflector_ip["frankfurt"].address}:9101",
-    "2@${google_compute_address.reflector_ip["tokyo"].address}:9102",
-    "3@${google_compute_address.reflector_ip["sydney"].address}:9103",
+    "1@${google_compute_instance.reflector["frankfurt"].network_interface[0].network_ip}:9101",
+    "2@${google_compute_instance.reflector["tokyo"].network_interface[0].network_ip}:9102",
+    "3@${google_compute_instance.reflector["sydney"].network_interface[0].network_ip}:9103",
   ])
 }

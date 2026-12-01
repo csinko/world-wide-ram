@@ -49,6 +49,8 @@ const waitingAssets = { 0: [], 1: [], 2: [] };
 const inflightWaves = { 0: null, 1: null, 2: null };
 const waitingGuestbook = [];
 const ipCooldown = new Map();
+const GUESTBOOK_GLOBAL_COOLDOWN_MS = 1500;
+let lastGlobalGuestbookMs = 0;
 
 const state = {
   alive: false,
@@ -209,6 +211,9 @@ function handleWebWaveDatagram(msg) {
       const headers = {
         "Content-Type": ASSET_CONTENT_TYPES[assetId],
         "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
         "X-WWRAM-Ring": "2",
         "X-WWRAM-Lap": String(waveLap),
         "X-WWRAM-Wait-Ms": String(waitMs),
@@ -555,25 +560,56 @@ const server = http.createServer((req, res) => {
   // Ring 3 Ocean Guestbook (GET reads passing wave; POST signs next passing wave)
   if (url === "/guestbook") {
     if (req.method === "GET") {
+      if (waitingGuestbook.length >= 200) {
+        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "1" });
+        res.end(JSON.stringify({ error: "guestbook wave queue full; retry shortly" }));
+        return;
+      }
       waitingGuestbook.push({ res, startedAt: Date.now() });
       return;
     }
     if (req.method === "POST") {
-      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "unknown")
-        .split(",")[0]
-        .trim();
+      if (waitingGuestbook.length >= 200) {
+        res.writeHead(503, { "Content-Type": "application/json", "Retry-After": "1" });
+        res.end(JSON.stringify({ error: "guestbook wave queue full; retry shortly" }));
+        return;
+      }
+      // Trust only the last hop appended by our local Caddy reverse proxy (prevents client XFF spoofing).
+      const xffParts = String(req.headers["x-forwarded-for"] || "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const ip = xffParts.length
+        ? xffParts[xffParts.length - 1]
+        : String(req.socket.remoteAddress || "unknown");
+      const now = Date.now();
       const lastPost = ipCooldown.get(ip) || 0;
-      if (Date.now() - lastPost < GUESTBOOK_COOLDOWN_MS) {
+      if (now - lastPost < GUESTBOOK_COOLDOWN_MS) {
         res.writeHead(429, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: "please wait 10s between guestbook signatures" }));
         return;
       }
+      if (now - lastGlobalGuestbookMs < GUESTBOOK_GLOBAL_COOLDOWN_MS) {
+        res.writeHead(429, { "Content-Type": "application/json", "Retry-After": "2" });
+        res.end(JSON.stringify({ error: "guestbook busy; retry in 2s" }));
+        return;
+      }
 
       let rawBody = "";
+      let tooLarge = false;
       req.on("data", (chunk) => {
-        if (rawBody.length < 512) rawBody += chunk.toString("utf8");
+        if (rawBody.length + chunk.length > 1024) {
+          tooLarge = true;
+          return;
+        }
+        rawBody += chunk.toString("utf8");
       });
       req.on("end", () => {
+        if (tooLarge) {
+          res.writeHead(413, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: "payload too large" }));
+          return;
+        }
         let name = "";
         let msg = "";
         try {
@@ -591,10 +627,12 @@ const server = http.createServer((req, res) => {
           res.end(JSON.stringify({ error: "name (1-12 alnum) and msg (1-32 ascii) required" }));
           return;
         }
-        ipCooldown.set(ip, Date.now());
+        const acceptedAt = Date.now();
+        ipCooldown.set(ip, acceptedAt);
+        lastGlobalGuestbookMs = acceptedAt;
         if (ipCooldown.size > 10000) ipCooldown.clear();
         sendSignedGuestbookWrite(clean.name, clean.msg);
-        waitingGuestbook.push({ res, startedAt: Date.now() });
+        waitingGuestbook.push({ res, startedAt: acceptedAt });
       });
       return;
     }
