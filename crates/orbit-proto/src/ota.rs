@@ -10,6 +10,8 @@
 use crate::crypto::sha256;
 use std::env;
 use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -389,19 +391,199 @@ pub fn parse_nix_store_path(path: &str) -> Option<([u8; 32], String)> {
     Some((hash_bytes, host.to_string()))
 }
 
+/// Fetches a short-lived OAuth2 Bearer token from the GCE instance metadata server
+/// for reading private GCS Nix binary cache buckets (zero static credentials on disk).
+fn fetch_gce_access_token() -> Option<String> {
+    let out = Command::new("curl")
+        .args([
+            "-fsS",
+            "--max-time",
+            "3",
+            "-H",
+            "Metadata-Flavor: Google",
+            "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token",
+        ])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let body = std::str::from_utf8(&out.stdout).ok()?;
+    extract_json_string(body, "access_token")
+}
+
+fn extract_json_string(json: &str, key: &str) -> Option<String> {
+    let needle = format!("\"{key}\"");
+    let pos = json.find(&needle)? + needle.len();
+    let rest = json[pos..].trim_start().strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    let val = &rest[..end];
+    (!val.is_empty()).then(|| val.to_string())
+}
+
+/// Ephemeral loopback HTTP proxy that injects `Authorization: Bearer <token>` on requests to a
+/// private GCS Nix binary cache bucket and shuts down immediately when dropped.
+struct GcsAuthProxy {
+    local_url: String,
+    stop: Arc<AtomicBool>,
+    handle: Option<thread::JoinHandle<()>>,
+}
+
+impl GcsAuthProxy {
+    fn start(upstream_base: &str, bearer_token: String) -> Result<Self, String> {
+        let listener =
+            TcpListener::bind("127.0.0.1:0").map_err(|e| format!("proxy bind failed: {e}"))?;
+        let port = listener
+            .local_addr()
+            .map_err(|e| format!("proxy local_addr failed: {e}"))?
+            .port();
+        let _ = listener.set_nonblocking(true);
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_bg = Arc::clone(&stop);
+        let base = upstream_base.trim_end_matches('/').to_string();
+        let auth_hdr = format!("Authorization: Bearer {bearer_token}");
+
+        let handle = thread::spawn(move || {
+            while !stop_bg.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let base_c = base.clone();
+                        let auth_c = auth_hdr.clone();
+                        thread::spawn(move || handle_proxy_conn(stream, &base_c, &auth_c));
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+
+        Ok(Self {
+            local_url: format!("http://127.0.0.1:{port}"),
+            stop,
+            handle: Some(handle),
+        })
+    }
+}
+
+impl Drop for GcsAuthProxy {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn handle_proxy_conn(mut stream: TcpStream, upstream_base: &str, auth_hdr: &str) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    });
+    let mut req_line = String::new();
+    if reader.read_line(&mut req_line).unwrap_or(0) == 0 {
+        return;
+    }
+    // Drain request headers.
+    loop {
+        let mut line = String::new();
+        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+    }
+    let mut parts = req_line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let path = parts.next().unwrap_or("");
+    if !matches!(method, "GET" | "HEAD") || !path.starts_with('/') || path.contains("..") {
+        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+
+    let url = format!("{upstream_base}{path}");
+    let mut cmd = Command::new("curl");
+    cmd.args(["--http1.1", "-sS", "--max-time", "120", "-H", auth_hdr]);
+    if method == "HEAD" {
+        cmd.args(["--head", "-o", "/dev/null", "-w", "%{http_code}", &url]);
+    } else {
+        cmd.args(["-w", "\n%{http_code}", &url]);
+    }
+    let Ok(out) = cmd.output() else {
+        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    };
+
+    if method == "HEAD" {
+        let code_str = std::str::from_utf8(&out.stdout).unwrap_or("502").trim();
+        let code: u16 = code_str.parse().unwrap_or(502);
+        let reason = http_reason(code);
+        let resp = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(resp.as_bytes());
+        return;
+    }
+
+    let buf = out.stdout;
+    if buf.len() < 4 {
+        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    let sep = buf.len() - 4;
+    let code: u16 = std::str::from_utf8(&buf[sep + 1..])
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(502);
+    let body = if buf[sep] == b'\n' { &buf[..sep] } else { &[][..] };
+    let reason = http_reason(code);
+    let hdr = format!(
+        "HTTP/1.1 {code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream.write_all(hdr.as_bytes());
+    let _ = stream.write_all(body);
+}
+
+fn http_reason(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        403 => "Forbidden",
+        404 => "Not Found",
+        _ => "Error",
+    }
+}
+
 fn switch_nixos_closure(cache_url: &str, store_path: &str) -> Result<(), String> {
     let prev = fs::read_link("/run/current-system")
         .ok()
         .map(|p| p.to_string_lossy().into_owned());
 
     if !Path::new(store_path).exists() {
+        let _proxy_guard;
+        let effective_from = if cache_url.starts_with("https://storage.googleapis.com/") {
+            if let Some(token) = fetch_gce_access_token() {
+                let proxy = GcsAuthProxy::start(cache_url, token)?;
+                let url = proxy.local_url.clone();
+                _proxy_guard = Some(proxy);
+                url
+            } else {
+                _proxy_guard = None;
+                cache_url.to_string()
+            }
+        } else {
+            _proxy_guard = None;
+            cache_url.to_string()
+        };
+
         let st = Command::new("nix")
             .args([
                 "--extra-experimental-features",
                 "nix-command",
                 "copy",
                 "--from",
-                cache_url,
+                &effective_from,
                 store_path,
             ])
             .status()
@@ -505,5 +687,56 @@ mod tests {
         )
         .is_none());
         assert!(parse_nix_store_path("/etc/passwd").is_none());
+    }
+
+    #[test]
+    fn gcs_auth_proxy_injects_bearer_token_and_preserves_status() {
+        let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+        let up_port = upstream.local_addr().unwrap().port();
+        let up_handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let (mut s, _) = upstream.accept().unwrap();
+                let mut reader = BufReader::new(s.try_clone().unwrap());
+                let mut req_line = String::new();
+                reader.read_line(&mut req_line).unwrap();
+                let mut got_auth = false;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                    if line.to_ascii_lowercase().starts_with("authorization: bearer secret-tok") {
+                        got_auth = true;
+                    }
+                }
+                if !got_auth {
+                    let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else if req_line.contains("/nix-cache-info") {
+                    let body = b"StoreDir: /nix/store\n";
+                    let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = s.write_all(hdr.as_bytes());
+                    let _ = s.write_all(body);
+                } else {
+                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                }
+            }
+        });
+
+        let proxy = GcsAuthProxy::start(&format!("http://127.0.0.1:{up_port}"), "secret-tok".into()).unwrap();
+        let ok_out = Command::new("curl")
+            .args(["-fsS", &format!("{}/nix-cache-info", proxy.local_url)])
+            .output()
+            .unwrap();
+        assert!(ok_out.status.success());
+        assert_eq!(ok_out.stdout, b"StoreDir: /nix/store\n");
+
+        let miss_out = Command::new("curl")
+            .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", &format!("{}/missing.narinfo", proxy.local_url)])
+            .output()
+            .unwrap();
+        assert_eq!(miss_out.stdout, b"404");
+
+        drop(proxy);
+        let _ = up_handle.join();
     }
 }

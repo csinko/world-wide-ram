@@ -43,9 +43,9 @@ in {
     # Cryptographically pinned Nix binary cache trust (Ed25519 public key only).
     nix.settings = {
       experimental-features = [ "nix-command" "flakes" ];
+      # Private GCS Nix cache is accessed strictly via ota.rs's ephemeral GCE Bearer proxy.
       substituters = [
         "https://cache.nixos.org"
-        cfg.nixCacheUrl
       ];
       trusted-public-keys = [
         "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="

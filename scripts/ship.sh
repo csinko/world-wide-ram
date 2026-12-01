@@ -11,13 +11,13 @@ cd "$(dirname "$0")/.."
 REPO="csinko/world-wide-ram"
 SITE_URL="${ORBIT_SITE_URL:-https://worldwideram.com}"
 NIX_CACHE_BUCKET="${ORBIT_NIX_CACHE_BUCKET:-world-wide-ram-nix-cache}"
-NIX_SIGN_KEY="${ORBIT_NIX_SIGN_KEY:-/home/csinko/.config/orbit/nix-cache-key.sec}"
+NIX_SIGN_KEY="${ORBIT_NIX_SIGN_KEY:-${HOME}/.config/orbit/nix-cache-key.sec}"
 
 if ! command -v cc >/dev/null 2>&1; then
   GCC_BIN="$(ls -d /nix/store/*-gcc-wrapper-*/bin 2>/dev/null | head -n 1 || true)"
   [ -n "$GCC_BIN" ] && export PATH="$GCC_BIN:$PATH"
 fi
-RUSTFMT_BIN="/home/csinko/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin"
+RUSTFMT_BIN="${HOME}/.rustup/toolchains/stable-x86_64-unknown-linux-gnu/bin"
 
 usage() {
   echo "usage:"

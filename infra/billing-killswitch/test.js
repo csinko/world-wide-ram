@@ -89,7 +89,7 @@ test('trips at >= $1000 actual spend: stops all RUNNING VMs and strips allUsers 
           etag: 'abc',
           bindings: [
             { role: 'roles/storage.objectViewer', members: ['allUsers'] },
-            { role: 'roles/storage.objectAdmin', members: ['user:csinko@gmail.com'] },
+            { role: 'roles/storage.objectAdmin', members: ['user:ops@example.com'] },
           ],
         }),
       };

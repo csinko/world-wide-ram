@@ -46,7 +46,13 @@ variable "operator_cidr" {
 variable "billing_account_id" {
   type        = string
   default     = ""
-  description = "GCP Billing Account ID (e.g. 014ED2-E7CD9E-7C8ABF) for budget alerts & runaway kill-switch"
+  description = "GCP Billing Account ID (e.g. 012345-6789AB-CDEF01) for budget alerts & runaway kill-switch"
+}
+
+variable "nix_cache_public" {
+  type        = bool
+  default     = false
+  description = "Keep false: Nix binary cache is strictly private (read via least-privilege GCE service account)"
 }
 
 variable "alert_email" {

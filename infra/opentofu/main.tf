@@ -38,18 +38,32 @@ locals {
   }
 }
 
-# Signed Nix binary cache & NixOS GCE image staging bucket
+# Signed PRIVATE Nix binary cache bucket (ZERO public access once nix_cache_public = false)
 resource "google_storage_bucket" "nix_cache" {
   name                        = "${var.project_id}-nix-cache"
   location                    = "US"
   uniform_bucket_level_access = true
+  public_access_prevention    = var.nix_cache_public ? "inherited" : "enforced"
   force_destroy               = true
 }
 
 resource "google_storage_bucket_iam_member" "nix_cache_public_read" {
+  count  = var.nix_cache_public ? 1 : 0
   bucket = google_storage_bucket.nix_cache.name
   role   = "roles/storage.objectViewer"
   member = "allUsers"
+}
+
+# Ultra-least-privilege service account for VMs: ONLY read-only access to the Nix cache bucket.
+resource "google_service_account" "nix_cache_reader" {
+  account_id   = "orbit-nix-cache-reader"
+  display_name = "ORBIT Private Nix Cache Reader (read-only single bucket)"
+}
+
+resource "google_storage_bucket_iam_member" "nix_cache_reader" {
+  bucket = google_storage_bucket.nix_cache.name
+  role   = "roles/storage.objectViewer"
+  member = "serviceAccount:${google_service_account.nix_cache_reader.email}"
 }
 
 resource "google_compute_network" "orbit_net" {
@@ -160,10 +174,16 @@ resource "google_compute_address" "mission_control_ip" {
 }
 
 resource "google_compute_instance" "mission_control" {
-  name         = "orbit-mission-control"
-  machine_type = var.mission_control_machine_type
-  zone         = "us-central1-a"
-  tags         = ["orbit-mission-control"]
+  name                      = "orbit-mission-control"
+  machine_type              = var.mission_control_machine_type
+  zone                      = "us-central1-a"
+  tags                      = ["orbit-mission-control"]
+  allow_stopping_for_update = true
+
+  service_account {
+    email  = google_service_account.nix_cache_reader.email
+    scopes = ["https://www.googleapis.com/auth/devstorage.read_only"]
+  }
 
   boot_disk {
     initialize_params {
@@ -200,11 +220,17 @@ resource "google_compute_address" "reflector_ip" {
 }
 
 resource "google_compute_instance" "reflector" {
-  for_each     = local.reflectors
-  name         = "orbit-${each.key}"
-  machine_type = var.reflector_machine_type
-  zone         = each.value.zone
-  tags         = ["orbit-reflector"]
+  for_each                  = local.reflectors
+  name                      = "orbit-${each.key}"
+  machine_type              = var.reflector_machine_type
+  zone                      = each.value.zone
+  tags                      = ["orbit-reflector"]
+  allow_stopping_for_update = true
+
+  service_account {
+    email  = google_service_account.nix_cache_reader.email
+    scopes = ["https://www.googleapis.com/auth/devstorage.read_only"]
+  }
 
   boot_disk {
     initialize_params {
