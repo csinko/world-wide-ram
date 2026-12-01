@@ -19,11 +19,29 @@ in {
     networking.hostName = refCfg.region;
     networking.firewall.allowedUDPPorts = [ refCfg.port ];
 
+    # Systemd holds the reflector UDP port permanently across SIGKILL and NixOS OTA switches,
+    # keeping incoming shards queued in the 4 MB kernel buffer so zero packets hit a closed port.
+    systemd.sockets.orbit-reflector = {
+      description = "ORBIT Reflector UDP :${toString refCfg.port} Socket (zero-drop restart handoff)";
+      wantedBy = [ "sockets.target" ];
+      unitConfig = {
+        X-RestartIfChanged = false;
+        X-StopIfChanged = false;
+      };
+      socketConfig = {
+        ListenDatagram = "0.0.0.0:${toString refCfg.port}";
+        ReceiveBuffer = "4M";
+        SendBuffer = "4M";
+      };
+    };
+
     systemd.services.orbit-reflector = {
       description = "ORBIT Eternal Stateless Reflector (${refCfg.region})";
-      after = [ "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
+      requires = [ "orbit-reflector.socket" ];
+      after = [ "orbit-reflector.socket" "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
       wants = [ "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
       wantedBy = [ "multi-user.target" ];
+      stopIfChanged = false;
       path = [ pkgs.nix pkgs.curl pkgs.systemd pkgs.coreutils ];
       environment = {
         ORBIT_BIND = "0.0.0.0:${toString refCfg.port}";

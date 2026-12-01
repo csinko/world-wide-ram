@@ -80,8 +80,11 @@ in pkgs.testers.runNixOSTest {
     iowa.wait_for_unit("orbit-alu.socket")
     iowa.wait_for_unit("orbit-alu.service")
     iowa.wait_for_unit("orbit-mission-control.service")
+    frankfurt.wait_for_unit("orbit-reflector.socket")
     frankfurt.wait_for_unit("orbit-reflector.service")
+    tokyo.wait_for_unit("orbit-reflector.socket")
     tokyo.wait_for_unit("orbit-reflector.service")
+    sydney.wait_for_unit("orbit-reflector.socket")
     sydney.wait_for_unit("orbit-reflector.service")
     iowa.wait_for_open_port(8080)
 

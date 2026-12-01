@@ -91,7 +91,7 @@ if [ "${1:-}" = "--nix" ]; then
 
   for sp in "$P_FRA" "$P_TYO" "$P_SYD" "$P_IOWA"; do
     ./target/release/orbit deploy-wave 2 --store-path "$sp"
-    sleep 3
+    sleep 8
   done
 
   echo "==> 3. Waiting 12s for NixOS switch-to-configuration across all 4 continents..."

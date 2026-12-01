@@ -171,21 +171,52 @@ impl ReflectorState {
     }
 }
 
+fn reflector_socket(cfg: &ReflectorConfig) -> (UdpSocket, bool) {
+    use std::os::fd::FromRawFd;
+    let systemd_fd = env::var("LISTEN_FDS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .filter(|&n| n >= 1)
+        .and_then(|_| {
+            let lpid = env::var("LISTEN_PID").ok()?.parse::<u32>().ok()?;
+            (lpid == std::process::id()).then_some(3i32)
+        });
+    if let Some(fd) = systemd_fd {
+        // SAFETY: systemd passed listening UDP socket on fd 3 (`SD_LISTEN_FDS_START`) to this PID.
+        let sock = unsafe { UdpSocket::from_raw_fd(fd) };
+        if sock.local_addr().is_ok() {
+            return (sock, true);
+        }
+        std::mem::forget(sock);
+    }
+    let sock = UdpSocket::bind(&cfg.bind_addr).expect("failed to bind orbit-reflector");
+    (sock, false)
+}
+
+fn release_socket(sock: UdpSocket, inherited: bool) {
+    if inherited {
+        std::mem::forget(sock);
+    } else {
+        drop(sock);
+    }
+}
+
 fn main() {
     let cfg = ReflectorConfig::from_env_and_args();
-    let sock = UdpSocket::bind(&cfg.bind_addr).expect("failed to bind orbit-reflector");
+    let (sock, inherited) = reflector_socket(&cfg);
     let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
     let mut st = ReflectorState::new(cfg.region_id);
     let mut ota = OtaStager::new();
 
     eprintln!(
-        "[orbit-reflector:{} id={}] listening on {} (v{}, sim_delay={}ms, loss={:.2}%)",
+        "[orbit-reflector:{} id={}] listening on {} (v{}, sim_delay={}ms, loss={:.2}%{})",
         cfg.region_name,
         cfg.region_id,
         cfg.bind_addr,
         st.active_version,
         cfg.sim_delay_ms,
-        cfg.sim_loss_bps as f64 / 100.0
+        cfg.sim_loss_bps as f64 / 100.0,
+        if inherited { ", systemd socket" } else { "" }
     );
 
     let mut rx_buf = [0u8; 2048];
@@ -193,7 +224,7 @@ fn main() {
 
     loop {
         if ota.should_rollback_now() {
-            drop(sock);
+            release_socket(sock, inherited);
             ota.exec_in_place(false);
         }
 
@@ -201,7 +232,7 @@ fn main() {
             Ok(v) => v,
             Err(_) => {
                 if ota.is_ready_to_exec() {
-                    drop(sock);
+                    release_socket(sock, inherited);
                     ota.exec_in_place(true);
                 }
                 continue;

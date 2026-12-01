@@ -10,6 +10,10 @@
 
 terraform {
   required_version = ">= 1.6.0"
+  backend "gcs" {
+    bucket = "world-wide-ram-gce-images"
+    prefix = "tfstate/orbit"
+  }
   required_providers {
     google = {
       source  = "hashicorp/google"

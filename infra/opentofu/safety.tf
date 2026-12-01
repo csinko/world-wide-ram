@@ -15,13 +15,17 @@
 
 data "google_project" "current" {}
 
-# Strictly private bucket for GCE image tarballs & Cloud Function source bundles (ZERO public access)
+# Strictly private bucket for GCE image tarballs, Cloud Function bundles & versioned OpenTofu state (ZERO public access)
 resource "google_storage_bucket" "gce_images" {
   name                        = "${var.project_id}-gce-images"
   location                    = "US"
   uniform_bucket_level_access = true
   public_access_prevention    = "enforced"
   force_destroy               = true
+
+  versioning {
+    enabled = true
+  }
 }
 
 # ── Cloud Monitoring Notification Channel ────────────────────────────────────

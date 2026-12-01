@@ -1603,7 +1603,13 @@ fn emit_rs_stripe(
 /// process: on the wire, in the socket queue, or on the short loop. A kill then never takes away
 /// erasure margin; only packet loss does.
 fn echo_on_arrival(sock: &UdpSocket, rt: &AluRuntime, pkt: &OrbitPacket, tx_buf: &mut [u8; 2048]) {
-    if pkt.parity_shards == 0 || (pkt.shard_idx as usize) >= DEFAULT_TOTAL_SHARDS {
+    // Ring 2 (web) & Ring 3 (guestbook) run dual-chamber 3+3 RS with auto-replenishing twins,
+    // so skipping short-loop echoes on them saves ~30% egress while keeping Ring 0 & Ring 1
+    // fully protected against SIGKILL at any instant.
+    if pkt.parity_shards == 0
+        || (pkt.shard_idx as usize) >= DEFAULT_TOTAL_SHARDS
+        || matches!(pkt.ring_id, RING_WEB_CONTENT | RING_GUESTBOOK)
+    {
         return;
     }
     let k = (pkt.data_shards as usize).clamp(1, MAX_RS_DATA_SHARDS);

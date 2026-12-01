@@ -46,6 +46,10 @@ in {
     systemd.sockets.orbit-alu = {
       description = "ORBIT Stateless Planetary ALU UDP :9000 Socket (zero-drop restart handoff)";
       wantedBy = [ "sockets.target" ];
+      unitConfig = {
+        X-RestartIfChanged = false;
+        X-StopIfChanged = false;
+      };
       socketConfig = {
         ListenDatagram = "0.0.0.0:9000";
         ReceiveBuffer = "4M";
@@ -59,6 +63,7 @@ in {
       after = [ "orbit-alu.socket" "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
       wants = [ "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
       wantedBy = [ "multi-user.target" ];
+      stopIfChanged = false;
       path = [ pkgs.nix pkgs.curl pkgs.systemd pkgs.coreutils ];
       environment = {
         ORBIT_BIND = "0.0.0.0:9000";
