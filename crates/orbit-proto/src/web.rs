@@ -7,12 +7,12 @@ pub const ASSET_INDEX_HTML: u8 = 0;
 pub const ASSET_RFC: u8 = 1;
 pub const ASSET_MAN: u8 = 2;
 
-pub const WEB_CHUNK_MAX_DATA: usize = 1024;
+pub const WEB_CHUNK_MAX_DATA: usize = 2024;
 pub const WEB_CHUNK_HDR_SIZE: usize = 24;
 
 /// One chunk of an ocean-hosted HTTP asset carried inside a Ring 2 stripe.
 ///
-/// Layout (up to 1,048 bytes, fits in one 2,048-byte RS stripe and one WAN UDP datagram):
+/// Layout (up to 2,048 bytes, fills one 2,048-byte RS stripe with zero wasted padding):
 /// ```text
 ///  0..4    magic ("WEB0")
 ///  4       asset_id (0 = index.html, 1 = RFC-0001.txt, 2 = orbit.1)

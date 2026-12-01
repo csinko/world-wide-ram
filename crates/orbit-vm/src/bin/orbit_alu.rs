@@ -11,7 +11,7 @@ use orbit_proto::{
     GuestbookEntry, GuestbookStripe, HeartbeatPayload, OrbitPacket, OtaWavePayload, PacketKind,
     RouteHop, WebAssetChunk, ASSET_INDEX_HTML, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
     DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_GUESTBOOK,
-    RING_HEARTBEAT, RING_WEB_CONTENT,
+    RING_HEARTBEAT, RING_WEB_CONTENT, WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::execute_workspace_stripe;
 use std::env;
@@ -402,16 +402,22 @@ fn handle_stripe_shard(
     }
 
     let mut present: [Option<&[u8]>; DEFAULT_TOTAL_SHARDS] = [None; DEFAULT_TOTAL_SHARDS];
+    let shard_len = (rt.slots[slot_i].template.payload_len as usize).clamp(1, DEFAULT_SHARD_LEN);
     for (i, entry) in present.iter_mut().take(total).enumerate() {
         if (rt.slots[slot_i].received_mask & (1u8 << i)) != 0 {
-            *entry = Some(&rt.slots[slot_i].shards[i][..DEFAULT_SHARD_LEN]);
+            *entry = Some(&rt.slots[slot_i].shards[i][..shard_len]);
         }
     }
 
     let mut d = [[0u8; DEFAULT_SHARD_LEN]; DEFAULT_DATA_SHARDS];
     let healed = {
         let [d0, d1, d2, d3] = &mut d;
-        let mut out_refs: [&mut [u8]; 4] = [d0, d1, d2, d3];
+        let mut out_refs: [&mut [u8]; 4] = [
+            &mut d0[..shard_len],
+            &mut d1[..shard_len],
+            &mut d2[..shard_len],
+            &mut d3[..shard_len],
+        ];
         match reconstruct_stripe(k, m, &present[..total], &mut out_refs[..k]) {
             Ok(h) => h,
             Err(_) => {
@@ -423,7 +429,7 @@ fn handle_stripe_shard(
 
     let mut stripe_buf = [0u8; DEFAULT_STRIPE_LEN];
     for (i, shard) in d.iter().take(k).enumerate() {
-        stripe_buf[i * DEFAULT_SHARD_LEN..(i + 1) * DEFAULT_SHARD_LEN].copy_from_slice(shard);
+        stripe_buf[i * shard_len..(i + 1) * shard_len].copy_from_slice(&shard[..shard_len]);
     }
 
     let tmpl = rt.slots[slot_i].template;
@@ -517,7 +523,7 @@ fn process_web_stripe(
     // Emit the passing wave chunk to Mission Control (`WWWB` binary datagram, zero local cache).
     if let Some(tel) = cfg.tel_addr {
         let dlen = chunk.data_len as usize;
-        let mut frame = [0u8; 27 + 1024];
+        let mut frame = [0u8; 27 + WEB_CHUNK_MAX_DATA];
         frame[0..4].copy_from_slice(b"WWWB");
         frame[4..12].copy_from_slice(&lap.to_be_bytes());
         frame[12] = healed.min(255) as u8;
@@ -794,15 +800,16 @@ fn retransmit_rs_stripe(
     now: u64,
     tx_buf: &mut [u8; 2048],
 ) {
+    let shard_len = (tmpl.payload_len as usize).clamp(1, DEFAULT_SHARD_LEN);
     let mut p0 = [0u8; DEFAULT_SHARD_LEN];
     let mut p1 = [0u8; DEFAULT_SHARD_LEN];
     let d_slices: [&[u8]; 4] = [
-        &stripe_buf[0..DEFAULT_SHARD_LEN],
-        &stripe_buf[DEFAULT_SHARD_LEN..2 * DEFAULT_SHARD_LEN],
-        &stripe_buf[2 * DEFAULT_SHARD_LEN..3 * DEFAULT_SHARD_LEN],
-        &stripe_buf[3 * DEFAULT_SHARD_LEN..4 * DEFAULT_SHARD_LEN],
+        &stripe_buf[0..shard_len],
+        &stripe_buf[shard_len..2 * shard_len],
+        &stripe_buf[2 * shard_len..3 * shard_len],
+        &stripe_buf[3 * shard_len..4 * shard_len],
     ];
-    let mut p_slices: [&mut [u8]; 2] = [&mut p0, &mut p1];
+    let mut p_slices: [&mut [u8]; 2] = [&mut p0[..shard_len], &mut p1[..shard_len]];
     if m > 0 {
         let _ = encode_stripe(&d_slices[..k], &mut p_slices[..m]);
     }
@@ -835,16 +842,16 @@ fn retransmit_rs_stripe(
         };
         out.total_dwell_us = 0;
         out.lap_start_ms = now;
-        out.payload_len = DEFAULT_SHARD_LEN as u16;
+        out.payload_len = shard_len as u16;
 
         let src = if shard_i < k {
             d_slices[shard_i]
         } else if shard_i == k {
-            &p0[..]
+            &p0[..shard_len]
         } else {
-            &p1[..]
+            &p1[..shard_len]
         };
-        out.payload[..DEFAULT_SHARD_LEN].copy_from_slice(src);
+        out.payload[..shard_len].copy_from_slice(src);
 
         if shard_i % 2 == 1 && hc > 2 {
             out.route_dir = 1;

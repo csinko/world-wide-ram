@@ -201,7 +201,7 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
     };
 
     let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
-    hb.encode(&mut stripe);
+    let hb_len = hb.encode(&mut stripe);
 
     // Launch two staggered heartbeat chambers (150 ms apart) so a `kill -9` landing
     // on one chamber's arrival millisecond never interrupts the 25-day loop.
@@ -214,6 +214,7 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
         MemoryTier::Ocean,
         0,
         &stripe,
+        hb_len,
         now,
     );
     std::thread::sleep(Duration::from_millis(150));
@@ -225,6 +226,7 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
         MemoryTier::Ocean,
         1,
         &stripe,
+        hb_len,
         now_ms(),
     );
 
@@ -264,6 +266,8 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
         }
     });
     let web_only = args.iter().any(|a| a == "--web-only");
+    let single_chamber = args.iter().any(|a| a == "--single-chamber");
+    let chambers: u32 = if single_chamber { 1 } else { 2 };
 
     let assets = [
         (ASSET_INDEX_HTML, html_path),
@@ -275,9 +279,9 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     let mut total_stripes = 0u32;
     let mut total_bytes = 0usize;
 
-    // Launch Dual-Chamber (Chamber A at t=0, Chamber B at t=150ms) so Ring 2 & Ring 3
-    // survive SIGKILL assassinations hitting one chamber's arrival millisecond.
-    for chamber in 0..2u32 {
+    // Launch 1 chamber (--single-chamber for low-egress cloud prod) or 2 staggered chambers
+    // (Chamber A at t=0, Chamber B at t=150ms for local SIGKILL assassin demos).
+    for chamber in 0..chambers {
         let chamber_bit = chamber << 15;
         for (asset_id, path) in &assets {
             let (bytes, is_gzip) = gzip_or_raw(path);
@@ -300,7 +304,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 chunk.data[..slice.len()].copy_from_slice(slice);
 
                 let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
-                chunk.encode(&mut stripe).expect("encode web chunk");
+                let used_len = chunk.encode(&mut stripe).expect("encode web chunk");
                 let stripe_id = chamber_bit | ((*asset_id as u32) << 8) | (idx as u32);
                 launch_rs_stripe(
                     &sock,
@@ -310,6 +314,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                     MemoryTier::Ocean,
                     stripe_id,
                     &stripe,
+                    used_len,
                     now_ms(),
                 );
                 if chamber == 0 {
@@ -327,7 +332,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 gb.push(seed);
             }
             let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
-            gb.encode(&mut gb_stripe).expect("encode guestbook");
+            let gb_len = gb.encode(&mut gb_stripe).expect("encode guestbook");
             launch_rs_stripe(
                 &sock,
                 &route,
@@ -336,21 +341,27 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 MemoryTier::Ocean,
                 chamber_bit,
                 &gb_stripe,
+                gb_len,
                 now_ms(),
             );
         }
-        if chamber == 0 {
+        if chamber + 1 < chambers {
             std::thread::sleep(Duration::from_millis(150));
         }
     }
 
+    let mode = if single_chamber {
+        "single-chamber"
+    } else {
+        "dual-chamber"
+    };
     if web_only {
         println!(
-            "published dual-chamber web assets onto Ring 2 ({total_bytes} B across {total_stripes}x2 RS stripes; Ring 3 untouched)"
+            "published {mode} web assets onto Ring 2 ({total_bytes} B across {total_stripes}x{chambers} RS stripes; Ring 3 untouched)"
         );
     } else {
         println!(
-            "published dual-chamber web assets onto Ring 2 ({total_bytes} B across {total_stripes}x2 RS stripes) and guestbook onto Ring 3"
+            "published {mode} web assets onto Ring 2 ({total_bytes} B across {total_stripes}x{chambers} RS stripes) and guestbook onto Ring 3"
         );
     }
 }
@@ -417,6 +428,7 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
             MemoryTier::Ocean,
             idx as u32,
             &stripe,
+            DEFAULT_STRIPE_LEN,
             now,
         );
         std::thread::sleep(Duration::from_millis(25));
@@ -704,17 +716,21 @@ fn launch_rs_stripe(
     tier: MemoryTier,
     stripe_id: u32,
     stripe_buf: &[u8; DEFAULT_STRIPE_LEN],
+    used_len: usize,
     now: u64,
 ) {
+    let shard_len = used_len
+        .div_ceil(DEFAULT_DATA_SHARDS)
+        .clamp(1, DEFAULT_SHARD_LEN);
     let mut p0 = [0u8; DEFAULT_SHARD_LEN];
     let mut p1 = [0u8; DEFAULT_SHARD_LEN];
     let d_slices: [&[u8]; 4] = [
-        &stripe_buf[0..DEFAULT_SHARD_LEN],
-        &stripe_buf[DEFAULT_SHARD_LEN..2 * DEFAULT_SHARD_LEN],
-        &stripe_buf[2 * DEFAULT_SHARD_LEN..3 * DEFAULT_SHARD_LEN],
-        &stripe_buf[3 * DEFAULT_SHARD_LEN..4 * DEFAULT_SHARD_LEN],
+        &stripe_buf[0..shard_len],
+        &stripe_buf[shard_len..2 * shard_len],
+        &stripe_buf[2 * shard_len..3 * shard_len],
+        &stripe_buf[3 * shard_len..4 * shard_len],
     ];
-    let mut p_slices: [&mut [u8]; 2] = [&mut p0, &mut p1];
+    let mut p_slices: [&mut [u8]; 2] = [&mut p0[..shard_len], &mut p1[..shard_len]];
     encode_stripe(&d_slices, &mut p_slices).expect("RS encode failed");
 
     let mut tx_buf = [0u8; 2048];
@@ -736,18 +752,18 @@ fn launch_rs_stripe(
             data_shards: DEFAULT_DATA_SHARDS as u8,
             parity_shards: DEFAULT_PARITY_SHARDS as u8,
             lap_start_ms: now,
-            payload_len: DEFAULT_SHARD_LEN as u16,
+            payload_len: shard_len as u16,
             ..OrbitPacket::default()
         };
 
         let src = if shard_i < DEFAULT_DATA_SHARDS {
             d_slices[shard_i]
         } else if shard_i == DEFAULT_DATA_SHARDS {
-            &p0[..]
+            &p0[..shard_len]
         } else {
-            &p1[..]
+            &p1[..shard_len]
         };
-        pkt.payload[..DEFAULT_SHARD_LEN].copy_from_slice(src);
+        pkt.payload[..shard_len].copy_from_slice(src);
         pkt.set_route(route);
 
         if let Some(entry_dst) = entry {
