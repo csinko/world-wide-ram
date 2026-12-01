@@ -9,3 +9,4 @@ result
 result-*
 .terraform/
 *.tfstate*
+puzzles/*_input.txt

@@ -356,7 +356,8 @@ function handleTelemetryEvent(ev) {
 
     case "star_committed":
       if (ev.reg_hex) state.regHex = ev.reg_hex;
-      pushLog(`Star committed: Day ${ev.day} = ${ev.answer} (${ev.steps} steps)`, "star");
+      const aocLabel = ev.day <= 24 ? `Day ${Math.ceil(ev.day / 2)} Part ${ev.day % 2 === 1 ? 1 : 2}` : `Slot ${ev.day}`;
+      pushLog(`Star committed: ${aocLabel} = ${ev.answer} (${ev.steps} steps)`, "star");
       break;
 
     case "workspace_step":

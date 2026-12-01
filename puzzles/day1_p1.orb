@@ -1,0 +1,106 @@
+// Advent of Code 2026 - Day 1: Dusty Shed (Part 1)
+//
+// Zero-RAM planetary frequency counter in 16 bytes of @reg:
+//   - Lap 1 (phase 0): scan all orbiting chunks to discover [min_id, max_id].
+//   - Laps 2..N (phase 1): count 12 consecutive IDs per lap in 12x 8-bit
+//     packed counters across @reg.cnt_lo (u64) + @reg.cnt_hi (u32).
+//   - On pkt.is_last, fold the 12 counts into Top-3 stored in the upper
+//     48 bits of pkt[0..2] (leaving the lower 16-bit puzzle IDs untouched).
+//   - Once base_id > max_id, multiply the 3 most common IDs and commit Star #1.
+
+@reg   reg phase: u8 = 0
+@reg   reg max_hi: u8 = 0
+@reg   reg base_id: u16 = 65535
+@reg   reg cnt_lo: u64 = 0
+@reg   reg cnt_hi: u32 = 0
+
+@ocean ring crates: [i64; 2048]
+
+pass INIT_BOUNDS when @reg.phase == 0 {
+    let i = 0;
+    let lo_id = @reg.base_id;
+    let hi_id = @reg.max_hi;
+    while i < pkt.len {
+        let v = pkt[i] & 65535;
+        lo_id = min(lo_id, v);
+        hi_id = max(hi_id, v >> 4);
+        i = i + 1;
+    }
+    @reg.base_id = lo_id;
+    @reg.max_hi = hi_id;
+    if pkt.is_last {
+        @reg.phase = 1;
+    }
+}
+
+pass COUNT_BATCH when @reg.phase == 1 {
+    let base = @reg.base_id;
+    let lo = @reg.cnt_lo;
+    let hi = @reg.cnt_hi;
+    let z = 0;
+    let one = 1;
+    let b8 = 8;
+    let w = 12;
+    let s16 = 16;
+    let m16 = 65535;
+    let i = z;
+    while i < pkt.len {
+        let d = (pkt[i] & m16) - base;
+        if d >= z && d < w {
+            if d < b8 {
+                lo = lo + (one << (d * b8));
+            } else {
+                hi = hi + (one << ((d - b8) * b8));
+            }
+        }
+        i = i + one;
+    }
+    @reg.cnt_lo = lo;
+    @reg.cnt_hi = hi;
+
+    if pkt.is_last {
+        let t0 = pkt[z] >> s16;
+        let t1 = pkt[one] >> s16;
+        let t2 = pkt[2] >> s16;
+        let k = z;
+        while k < w {
+            let c = z;
+            if k < b8 {
+                c = (lo >> (k * b8)) & 255;
+            } else {
+                c = (hi >> ((k - b8) * b8)) & 255;
+            }
+            if c > z {
+                let e = (c << s16) | (base + k);
+                if e > t0 {
+                    t2 = t1;
+                    t1 = t0;
+                    t0 = e;
+                } else {
+                    if e > t1 {
+                        t2 = t1;
+                        t1 = e;
+                    } else {
+                        if e > t2 {
+                            t2 = e;
+                        }
+                    }
+                }
+            }
+            k = k + one;
+        }
+        pkt[z] = (t0 << s16) | (pkt[z] & m16);
+        pkt[one] = (t1 << s16) | (pkt[one] & m16);
+        pkt[2] = (t2 << s16) | (pkt[2] & m16);
+
+        @reg.cnt_lo = z;
+        @reg.cnt_hi = z;
+        let next_base = base + w;
+        @reg.base_id = next_base;
+
+        if next_base > ((@reg.max_hi << 4) + 15) {
+            @reg.phase = 255;
+            commit_star(one, (t0 & m16) * (t1 & m16) * (t2 & m16));
+        }
+    }
+}

@@ -193,7 +193,7 @@
   <tbody id="mem-tbody">
     <tr>
       <td><a href="#mem" class="cell-pick" data-day="1" data-addr="0x0001">0x0001</a></td>
-      <td>Day 1 Star</td>
+      <td>Day 1 Part 1</td>
       <td><tt id="val-day1">0</tt></td>
       <td id="hop-last-cell" rowspan="4"><tt id="last-hop">Iowa</tt></td>
       <td id="hop-next-cell" rowspan="4"><tt id="next-hop">Frankfurt</tt></td>
@@ -305,7 +305,8 @@
       if ((mask & (1 << (day - 1))) !== 0) {
         var hex = "0x" + ("0000" + day.toString(16).toUpperCase()).slice(-4);
         var val = (st.starsArr && st.starsArr.length >= day) ? st.starsArr[day - 1] : (day === 1 ? st.starDay1 : 0);
-        rows.push({ addr: hex, key: "day:" + day, label: "Day " + day + " Star", id: "val-day" + day, val: val || 0 });
+        var starLabel = day <= 24 ? ("Day " + Math.ceil(day / 2) + " Part " + (day % 2 === 1 ? 1 : 2)) : "Bonus Star";
+        rows.push({ addr: hex, key: "day:" + day, label: starLabel, id: "val-day" + day, val: val || 0 });
       }
     }
     rows.push({ addr: "0x0020", key: "stars", label: "Total Stars", id: "val-stars", val: st.stars || 0 });
