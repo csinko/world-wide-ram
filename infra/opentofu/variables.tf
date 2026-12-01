@@ -51,3 +51,9 @@ variable "operator_cidr" {
   default     = ""
   description = "Single operator IPv4 CIDR (e.g. 1.2.3.4/32) allowed to send UDP orbit CLI commands; leave blank to block all external UDP"
 }
+
+variable "mission_control_internal_ip" {
+  type        = string
+  default     = ""
+  description = "Optional static internal VPC IP for Iowa (e.g. 10.128.0.5) so zero-downtime Iowa replacements keep the same internal IP"
+}

@@ -21,7 +21,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const RING0_SLOTS: usize = 8;
 const TRANSIENT_SLOTS: usize = 256;
-const STRIPE_TIMEOUT: Duration = Duration::from_millis(450);
+const INCOMPLETE_STRIPE_TIMEOUT: Duration = Duration::from_millis(5000);
+const COMPLETED_STRIPE_TIMEOUT: Duration = Duration::from_millis(1000);
 
 struct AluConfig {
     bind_addr: String,
@@ -149,13 +150,23 @@ impl Default for AluRuntime {
 impl AluRuntime {
     fn finalize_slot(&mut self, slot_i: usize) {
         let slot = &self.slots[slot_i];
-        if slot.active && slot.completed && slot.reconstructed && slot.ring_id == RING_HEARTBEAT {
-            let data_mask = (1u8 << slot.data_shards) - 1;
-            let missing_data = (data_mask & !slot.received_mask).count_ones() as u64;
-            if missing_data > 0 {
-                let chamber = ((slot.stripe_id >> 15) & 1) as usize;
-                self.pending_real_heals[chamber] =
-                    self.pending_real_heals[chamber].saturating_add(missing_data);
+        if slot.active && slot.ring_id == RING_HEARTBEAT {
+            if slot.completed && slot.reconstructed {
+                let data_mask = (1u8 << slot.data_shards) - 1;
+                let missing_data = (data_mask & !slot.received_mask).count_ones() as u64;
+                if missing_data > 0 {
+                    let chamber = ((slot.stripe_id >> 15) & 1) as usize;
+                    self.pending_real_heals[chamber] =
+                        self.pending_real_heals[chamber].saturating_add(missing_data);
+                }
+            } else if !slot.completed {
+                eprintln!(
+                    "[orbit-alu] WARN incomplete Ring 0 stripe lap={} stripe={} mask=0b{:06b} expired after {}ms",
+                    slot.lap,
+                    slot.stripe_id,
+                    slot.received_mask,
+                    slot.first_seen.elapsed().as_millis()
+                );
             }
         }
         self.slots[slot_i].wipe();
@@ -163,9 +174,15 @@ impl AluRuntime {
 
     fn expire_transient_state(&mut self, now: Instant) {
         for i in 0..TRANSIENT_SLOTS {
-            if self.slots[i].active && now.duration_since(self.slots[i].first_seen) > STRIPE_TIMEOUT
-            {
-                self.finalize_slot(i);
+            if self.slots[i].active {
+                let limit = if self.slots[i].completed {
+                    COMPLETED_STRIPE_TIMEOUT
+                } else {
+                    INCOMPLETE_STRIPE_TIMEOUT
+                };
+                if now.duration_since(self.slots[i].first_seen) > limit {
+                    self.finalize_slot(i);
+                }
             }
         }
         if let Some((_, _, exp)) = self.transient_star_handoff {
@@ -571,7 +588,15 @@ fn process_guestbook_stripe(
     }
 
     let now = now_ms();
-    retransmit_rs_stripe(sock, tmpl, stripe_buf, k, m, now, tx_buf);
+    let mut out_tmpl = *tmpl;
+    if let Some((target_ring, hc, new_hops, _)) = rt.pending_route_splice {
+        if target_ring == tmpl.ring_id {
+            out_tmpl.hop_count = hc;
+            out_tmpl.hops = new_hops;
+            out_tmpl.route_dir = 0;
+        }
+    }
+    retransmit_rs_stripe(sock, &out_tmpl, stripe_buf, k, m, now, tx_buf);
 
     // Emit the passing Ring 3 guestbook wave to Mission Control (`WWGB` binary datagram).
     if let Some(tel) = cfg.tel_addr {

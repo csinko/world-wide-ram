@@ -119,7 +119,8 @@ resource "google_compute_instance" "mission_control" {
   }
 
   network_interface {
-    network = google_compute_network.orbit_net.id
+    network    = google_compute_network.orbit_net.id
+    network_ip = var.mission_control_internal_ip != "" ? var.mission_control_internal_ip : null
     access_config {
       nat_ip       = google_compute_address.mission_control_ip.address
       network_tier = "PREMIUM"

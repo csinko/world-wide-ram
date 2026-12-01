@@ -23,8 +23,8 @@ const UDP_BIND = process.env.ORBIT_TEL_BIND || "0.0.0.0";
 const HTTP_PORT = Number(process.env.ORBIT_HTTP_PORT || 8080);
 const MAX_CLIENTS = Number(process.env.ORBIT_MAX_CLIENTS || 20000);
 const MAX_BACKPRESSURE_BYTES = 65536;
-const FLATLINE_TIMEOUT_MS = 2500;
-const WAVE_TIMEOUT_MS = 2500;
+const FLATLINE_TIMEOUT_MS = 6000;
+const WAVE_TIMEOUT_MS = 6000;
 const GUESTBOOK_COOLDOWN_MS = 10000;
 
 const ALU_ADDR_RAW = process.env.ORBIT_HOME || "127.0.0.1:9000";
