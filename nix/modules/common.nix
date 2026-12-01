@@ -30,6 +30,12 @@ in {
     # Zero-SSH planetary posture.
     services.openssh.enable = lib.mkForce false;
 
+    # Stream service logs to GCP serial port 1 for zero-SSH observability.
+    services.journald.extraConfig = ''
+      ForwardToConsole=yes
+      MaxLevelConsole=info
+    '';
+
     # Keep GCE images minimal and fast to boot.
     documentation.enable = false;
     documentation.nixos.enable = false;

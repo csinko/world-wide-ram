@@ -437,12 +437,21 @@ fn run_nix_switch(store_path: &str) -> Result<(), String> {
         return Err(format!("nix-env --set exited {set_st}"));
     }
     let switcher = format!("{store_path}/bin/switch-to-configuration");
-    let sw_st = Command::new(&switcher)
-        .arg("switch")
+    // Run switch-to-configuration in a detached transient systemd unit so restarting
+    // orbit-alu.service or orbit-reflector.service never SIGTERMs the switch mid-flight!
+    let sw_st = Command::new("systemd-run")
+        .args([
+            "--unit=orbit-nix-switch",
+            "--collect",
+            "--no-block",
+            "--property=MemoryMax=infinity",
+            &switcher,
+            "switch",
+        ])
         .status()
-        .map_err(|e| format!("switch-to-configuration failed: {e}"))?;
+        .map_err(|e| format!("systemd-run switch-to-configuration failed: {e}"))?;
     if !sw_st.success() {
-        return Err(format!("switch-to-configuration exited {sw_st}"));
+        return Err(format!("systemd-run exited {sw_st}"));
     }
     Ok(())
 }
