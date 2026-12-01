@@ -1,18 +1,12 @@
-# OpenTofu / Terraform IaC for ORBIT on Google Cloud Platform (GCP Premium Tier)
+# OpenTofu IaC for 100% Declarative NixOS ORBIT on Google Cloud Platform (GCP Premium Tier)
 #
 # Provisions:
 #   - 1 Global VPC spanning 4 continents over Google's private subsea fiber network
-#   - 3 Stateless UDP Reflectors: Frankfurt (europe-west3), Tokyo (asia-northeast1), Sydney (australia-southeast1)
-#   - 1 High-Scale Public Mission Control node (us-central1) with Caddy automatic HTTPS
-#
-# Usage:
-#   gcloud auth application-default login
-#   cd infra/opentofu && tofu init
-#   tofu apply \
-#     -var="project_id=your-gcp-project" \
-#     -var="orbit_secret=$(openssl rand -hex 32)" \
-#     -var="release_base_url=https://github.com/<you>/orbit/releases/download/v0.1.0" \
-#     -var="domain=worldwideram.com"
+#   - Strict zero-public-UDP, zero-SSH firewalls (TCP 80/443 only to 0.0.0.0/0; UDP strictly internal VPC + operator /32)
+#   - 1 Signed Nix Binary Cache + GCE Image bucket (GCS)
+#   - 4 Custom Declarative NixOS GCE Images (iowa, frankfurt, tokyo, sydney) — ZERO bash startup scripts!
+#   - 4 Static External PREMIUM IPs + 4 Static Internal VPC IPs (10.x.0.10)
+#   - 1 Dedicated 10 GB Persistent Disk strictly for Caddy TLS certs (/var/lib/caddy; 0 B of AoC/web state)
 
 terraform {
   required_version = ">= 1.6.0"
@@ -30,11 +24,26 @@ provider "google" {
 }
 
 locals {
+  iowa_internal_ip = "10.128.0.10"
   reflectors = {
-    frankfurt = { region = "europe-west3", zone = "europe-west3-a", region_id = 1, port = 9101 }
-    tokyo     = { region = "asia-northeast1", zone = "asia-northeast1-a", region_id = 2, port = 9102 }
-    sydney    = { region = "australia-southeast1", zone = "australia-southeast1-a", region_id = 3, port = 9103 }
+    frankfurt = { region = "europe-west3", zone = "europe-west3-a", region_id = 1, port = 9101, internal_ip = "10.156.0.10" }
+    tokyo     = { region = "asia-northeast1", zone = "asia-northeast1-a", region_id = 2, port = 9102, internal_ip = "10.146.0.10" }
+    sydney    = { region = "australia-southeast1", zone = "australia-southeast1-a", region_id = 3, port = 9103, internal_ip = "10.152.0.10" }
   }
+}
+
+# Signed Nix binary cache & NixOS GCE image staging bucket
+resource "google_storage_bucket" "nix_cache" {
+  name                        = "${var.project_id}-nix-cache"
+  location                    = "US"
+  uniform_bucket_level_access = true
+  force_destroy               = true
+}
+
+resource "google_storage_bucket_iam_member" "nix_cache_public_read" {
+  bucket = google_storage_bucket.nix_cache.name
+  role   = "roles/storage.objectViewer"
+  member = "allUsers"
 }
 
 resource "google_compute_network" "orbit_net" {
@@ -99,6 +108,43 @@ resource "google_compute_firewall" "optional_ssh" {
   target_tags   = ["orbit-reflector", "orbit-mission-control"]
 }
 
+# Custom Declarative NixOS GCE Images (built from flake.nix, uploaded to GCS)
+resource "google_compute_image" "nixos_iowa" {
+  name   = "orbit-nixos-iowa-${var.image_version}"
+  family = "orbit-nixos-iowa"
+
+  raw_disk {
+    source = "https://storage.googleapis.com/${google_storage_bucket.nix_cache.name}/images/gce-iowa-${var.image_version}.raw.tar.gz"
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "google_compute_image" "nixos_reflector" {
+  for_each = local.reflectors
+  name     = "orbit-nixos-${each.key}-${var.image_version}"
+  family   = "orbit-nixos-${each.key}"
+
+  raw_disk {
+    source = "https://storage.googleapis.com/${google_storage_bucket.nix_cache.name}/images/gce-${each.key}-${var.image_version}.raw.tar.gz"
+  }
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+# Dedicated 10 GB persistent disk strictly for Caddy TLS certs (/var/lib/caddy).
+# Holds ZERO AoC/Ring/HTML state; prevents Let's Encrypt rate-limit churn across any future rebuilds.
+resource "google_compute_disk" "caddy_certs" {
+  name = "orbit-caddy-certs"
+  type = "pd-standard"
+  zone = "us-central1-a"
+  size = 10
+}
+
 resource "google_compute_address" "mission_control_ip" {
   name         = "orbit-mission-control-ip"
   region       = "us-central1"
@@ -113,27 +159,29 @@ resource "google_compute_instance" "mission_control" {
 
   boot_disk {
     initialize_params {
-      image = "debian-cloud/debian-12"
+      image = google_compute_image.nixos_iowa.self_link
       size  = 20
     }
   }
 
+  attached_disk {
+    source      = google_compute_disk.caddy_certs.self_link
+    device_name = "orbit-caddy-certs"
+  }
+
   network_interface {
     network    = google_compute_network.orbit_net.id
-    network_ip = var.mission_control_internal_ip != "" ? var.mission_control_internal_ip : null
+    network_ip = local.iowa_internal_ip
     access_config {
       nat_ip       = google_compute_address.mission_control_ip.address
       network_tier = "PREMIUM"
     }
   }
 
-  metadata_startup_script = templatefile("${path.module}/mission-control-startup.sh.tftpl", {
-    domain           = var.domain
-    repo_raw_base    = var.repo_raw_base
-    release_base_url = var.release_base_url
-    orbit_secret     = var.orbit_secret
-    max_clients      = var.max_viewers
-  })
+  # Secret only — read into tmpfs /run/orbit/secret.env (chmod 600) by systemd; ZERO bash provisioning!
+  metadata = {
+    orbit-secret = var.orbit_secret
+  }
 }
 
 resource "google_compute_address" "reflector_ip" {
@@ -152,32 +200,31 @@ resource "google_compute_instance" "reflector" {
 
   boot_disk {
     initialize_params {
-      image = "debian-cloud/debian-12"
+      image = google_compute_image.nixos_reflector[each.key].self_link
       size  = 10
     }
   }
 
   network_interface {
-    network = google_compute_network.orbit_net.id
+    network    = google_compute_network.orbit_net.id
+    network_ip = each.value.internal_ip
     access_config {
       nat_ip       = google_compute_address.reflector_ip[each.key].address
       network_tier = "PREMIUM"
     }
   }
 
-  metadata_startup_script = templatefile("${path.module}/reflector-startup.sh.tftpl", {
-    region             = each.key
-    region_id          = each.value.region_id
-    port               = each.value.port
-    orbit_secret       = var.orbit_secret
-    telemetry_endpoint = "${google_compute_instance.mission_control.network_interface[0].network_ip}:9900"
-    reflector_url      = "${var.release_base_url}/orbit-reflector"
-  })
+  metadata = {
+    orbit-secret = var.orbit_secret
+  }
+}
+
+output "nix_cache_bucket" {
+  value = google_storage_bucket.nix_cache.name
 }
 
 output "mission_control_ip" {
-  description = "Point your domain's A record here"
-  value       = google_compute_address.mission_control_ip.address
+  value = google_compute_address.mission_control_ip.address
 }
 
 output "mission_control_url" {
@@ -185,8 +232,8 @@ output "mission_control_url" {
 }
 
 output "alu_home_endpoint" {
-  description = "Set as ORBIT_HOME in your local .orbit.env (Iowa internal VPC ALU IP)"
-  value       = "${google_compute_instance.mission_control.network_interface[0].network_ip}:9000"
+  description = "Set as ORBIT_HOME in your local .orbit.env (Iowa static internal VPC IP)"
+  value       = "${local.iowa_internal_ip}:9000"
 }
 
 output "alu_entry_endpoint" {
@@ -201,14 +248,14 @@ output "frankfurt_via_endpoint" {
 
 output "telemetry_endpoint" {
   description = "Internal VPC telemetry endpoint (not exposed publicly)"
-  value       = "${google_compute_instance.mission_control.network_interface[0].network_ip}:9900"
+  value       = "${local.iowa_internal_ip}:9900"
 }
 
 output "reflector_hops" {
-  description = "Set as ORBIT_HOPS in your local .orbit.env (private Global VPC IPs)"
+  description = "Set as ORBIT_HOPS in your local .orbit.env (static private Global VPC IPs)"
   value = join(",", [
-    "1@${google_compute_instance.reflector["frankfurt"].network_interface[0].network_ip}:9101",
-    "2@${google_compute_instance.reflector["tokyo"].network_interface[0].network_ip}:9102",
-    "3@${google_compute_instance.reflector["sydney"].network_interface[0].network_ip}:9103",
+    "1@${local.reflectors["frankfurt"].internal_ip}:9101",
+    "2@${local.reflectors["tokyo"].internal_ip}:9102",
+    "3@${local.reflectors["sydney"].internal_ip}:9103",
   ])
 }

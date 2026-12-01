@@ -11,8 +11,8 @@ use orbit_proto::{
     GuestbookEntry, GuestbookStripe, HeartbeatPayload, OrbitPacket, OtaStager, OtaWavePayload,
     PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, DEFAULT_DATA_SHARDS,
     DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS,
-    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_SERVER, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT,
-    WEB_CHUNK_MAX_DATA,
+    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT,
+    RING_WEB_CONTENT, WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::execute_workspace_stripe;
 use std::env;
@@ -403,6 +403,9 @@ fn handle_ota_return(
             }
             if (wave.flags & OTA_FLAG_EXEC_SERVER) != 0 {
                 ota.stage_server_mjs(tag, wave.config_bytes);
+            }
+            if (wave.flags & OTA_FLAG_NIX_SWITCH) != 0 {
+                ota.stage_nix_closure(wave.config_bytes, tag);
             }
         }
     }

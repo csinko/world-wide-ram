@@ -254,6 +254,7 @@ impl HeartbeatPayload {
 pub const OTA_FLAG_EXEC_ALU: u8 = 0x01;
 pub const OTA_FLAG_EXEC_REFLECTOR: u8 = 0x02;
 pub const OTA_FLAG_EXEC_SERVER: u8 = 0x04;
+pub const OTA_FLAG_NIX_SWITCH: u8 = 0x08;
 
 /// Authenticated "Golden Wave" payload for zero-SSH rolling updates across reflectors and ALU.
 ///

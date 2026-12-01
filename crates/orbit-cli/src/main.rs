@@ -5,12 +5,13 @@
 
 use orbit_lang::compile_source;
 use orbit_proto::{
-    encode_stripe, parse_hex_sha256, ControlAction, ControlPayload, GuestbookEntry,
-    GuestbookStripe, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload, PacketKind,
-    RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC, DEFAULT_DATA_SHARDS,
-    DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS,
-    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER, RING_GUESTBOOK,
-    RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
+    encode_stripe, parse_hex_sha256, parse_nix_store_path, ControlAction, ControlPayload,
+    GuestbookEntry, GuestbookStripe, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload,
+    PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC,
+    DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN,
+    DEFAULT_TOTAL_SHARDS, MAX_HOPS, OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR,
+    OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT,
+    RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::{execute_chunk, pack_workspace_stripe, WORKSPACE_HDR_LEN};
 use std::collections::HashMap;
@@ -462,25 +463,38 @@ fn cmd_deploy_wave(args: &[String], dotenv: &DotEnv) {
         .map(|s| s.parse().expect("invalid --entry ip:port"));
 
     let target = arg_val(args, "--target");
-    let tag_opt = arg_val(args, "--tag");
+    let mut tag_opt = arg_val(args, "--tag");
     let sha_opt = arg_val(args, "--sha256");
+    let store_path_opt = arg_val(args, "--store-path");
 
-    let (flags, direct_to_alu) = match target.as_deref() {
-        None => (0u8, false),
-        Some("reflector") => (OTA_FLAG_EXEC_REFLECTOR, false),
-        Some("alu") => (OTA_FLAG_EXEC_ALU, true),
-        Some("server") => (OTA_FLAG_EXEC_SERVER, true),
-        Some(other) => {
-            eprintln!("invalid --target '{other}' (expected reflector, alu, or server)");
+    let (flags, direct_to_alu, config_bytes) = if let Some(ref sp) = store_path_opt {
+        let (hash_bytes, host) = parse_nix_store_path(sp).unwrap_or_else(|| {
+            eprintln!("invalid --store-path '{sp}' (expected /nix/store/<32-char>-nixos-system-<host>-orbit)");
             process::exit(1);
-        }
-    };
-
-    let config_bytes = if flags != 0 {
-        let hex = sha_opt.expect("--sha256 <64-hex> is required with --target");
-        parse_hex_sha256(&hex).expect("invalid --sha256 (expected 64 hex chars)")
+        });
+        let direct = host == "iowa";
+        tag_opt = Some(host);
+        (OTA_FLAG_NIX_SWITCH, direct, hash_bytes)
     } else {
-        [0u8; 32]
+        let (f, d) = match target.as_deref() {
+            None => (0u8, false),
+            Some("reflector") => (OTA_FLAG_EXEC_REFLECTOR, false),
+            Some("alu") => (OTA_FLAG_EXEC_ALU, true),
+            Some("server") => (OTA_FLAG_EXEC_SERVER, true),
+            Some(other) => {
+                eprintln!(
+                    "invalid --target '{other}' (expected reflector, alu, server, or --store-path)"
+                );
+                process::exit(1);
+            }
+        };
+        let cfg_b = if f != 0 {
+            let hex = sha_opt.expect("--sha256 <64-hex> is required with --target");
+            parse_hex_sha256(&hex).expect("invalid --sha256 (expected 64 hex chars)")
+        } else {
+            [0u8; 32]
+        };
+        (f, d, cfg_b)
     };
 
     let now = now_ms();

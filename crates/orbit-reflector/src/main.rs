@@ -8,7 +8,7 @@
 
 use orbit_proto::{
     ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind, RouteHop,
-    MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR,
+    MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_NIX_SWITCH,
 };
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -349,9 +349,12 @@ fn handle_ota_wave(
     st.last_nonce = wave.nonce;
     st.pending_watchdog = Some((Instant::now(), 0));
 
-    if (wave.flags & OTA_FLAG_EXEC_REFLECTOR) != 0 {
-        if let Some(tag) = wave.tag_str() {
+    if let Some(tag) = wave.tag_str() {
+        if (wave.flags & OTA_FLAG_EXEC_REFLECTOR) != 0 {
             ota.stage_self_binary(tag, "orbit-reflector", wave.config_bytes);
+        }
+        if (wave.flags & OTA_FLAG_NIX_SWITCH) != 0 {
+            ota.stage_nix_closure(wave.config_bytes, tag);
         }
     }
 

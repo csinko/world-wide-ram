@@ -20,15 +20,20 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 pub const DEFAULT_OTA_BASE_URL: &str = "https://github.com/csinko/world-wide-ram/releases/download";
-const BOOT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(4);
+pub const DEFAULT_NIX_CACHE_URL: &str = "https://storage.googleapis.com/world-wide-ram-nix-cache";
+const NIX_ROLLBACK_MARKER: &str = "/run/orbit/nix-rollback-prev";
+const BOOT_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(6);
 const BOOT_WATCHDOG_HEALTHY_PACKETS: u32 = 3;
 
 pub struct OtaStager {
     exe_path: PathBuf,
     base_url: String,
+    nix_cache_url: String,
+    nix_host: String,
     ready_exec: Arc<AtomicBool>,
     in_progress: Arc<AtomicBool>,
     boot_watchdog: Option<(Instant, u32)>,
+    nix_watchdog: Option<(Instant, u32, String)>,
 }
 
 impl Default for OtaStager {
@@ -46,6 +51,11 @@ impl OtaStager {
             });
         let base_url =
             env::var("ORBIT_OTA_BASE_URL").unwrap_or_else(|_| DEFAULT_OTA_BASE_URL.to_string());
+        let nix_cache_url =
+            env::var("ORBIT_NIX_CACHE_URL").unwrap_or_else(|_| DEFAULT_NIX_CACHE_URL.to_string());
+        let nix_host = env::var("ORBIT_NIX_HOST")
+            .or_else(|_| env::var("ORBIT_REGION"))
+            .unwrap_or_else(|_| "iowa".to_string());
         let pending_marker = marker_path(&exe_path, "pending");
         let boot_watchdog = if pending_marker.exists() {
             eprintln!(
@@ -57,13 +67,56 @@ impl OtaStager {
         } else {
             None
         };
+        let nix_watchdog = fs::read_to_string(NIX_ROLLBACK_MARKER)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| s.starts_with("/nix/store/"))
+            .map(|prev| {
+                eprintln!(
+                    "[ota-nix] booted switched NixOS generation; armed {}s rollback watchdog (prev={prev})",
+                    BOOT_WATCHDOG_TIMEOUT.as_secs()
+                );
+                (Instant::now(), 0, prev)
+            });
         Self {
             exe_path,
             base_url,
+            nix_cache_url,
+            nix_host,
             ready_exec: Arc::new(AtomicBool::new(false)),
             in_progress: Arc::new(AtomicBool::new(false)),
             boot_watchdog,
+            nix_watchdog,
         }
+    }
+
+    pub fn stage_nix_closure(&self, hash_bytes: [u8; 32], host_tag: &str) {
+        if host_tag != self.nix_host && host_tag != "all" {
+            return;
+        }
+        let Ok(hash_str) = std::str::from_utf8(&hash_bytes) else {
+            return;
+        };
+        if !is_valid_nix_base32(hash_str) {
+            eprintln!("[ota-nix] rejected invalid Nix store hash");
+            return;
+        }
+        if self.in_progress.swap(true, Ordering::SeqCst) {
+            eprintln!("[ota-nix] switch already in progress; ignoring duplicate wave");
+            return;
+        }
+
+        let store_path = format!("/nix/store/{hash_str}-nixos-system-{host_tag}-orbit");
+        let cache_url = self.nix_cache_url.clone();
+        let busy = Arc::clone(&self.in_progress);
+
+        thread::spawn(move || {
+            match switch_nixos_closure(&cache_url, &store_path) {
+                Ok(()) => eprintln!("[ota-nix] atomically switched to {store_path}"),
+                Err(e) => eprintln!("[ota-nix] switch to {store_path} rejected/failed: {e}"),
+            }
+            busy.store(false, Ordering::SeqCst);
+        });
     }
 
     pub fn stage_self_binary(&self, tag: &str, artifact: &str, expected_sha256: [u8; 32]) {
@@ -168,11 +221,34 @@ impl OtaStager {
                 self.boot_watchdog = None;
             }
         }
+        if let Some((_, ref mut count, _)) = self.nix_watchdog {
+            *count += 1;
+            if *count >= BOOT_WATCHDOG_HEALTHY_PACKETS {
+                let _ = fs::remove_file(NIX_ROLLBACK_MARKER);
+                eprintln!(
+                    "[ota-nix] committed switched NixOS generation ({count} healthy packets)"
+                );
+                self.nix_watchdog = None;
+            }
+        }
     }
 
     /// Returns `true` if the newly upgraded binary failed to process healthy traffic
     /// within the watchdog window and has restored `.prev` ready for immediate `exec()`.
     pub fn should_rollback_now(&mut self) -> bool {
+        if let Some((started, count, ref prev)) = self.nix_watchdog {
+            if count < BOOT_WATCHDOG_HEALTHY_PACKETS && started.elapsed() >= BOOT_WATCHDOG_TIMEOUT {
+                let prev_path = prev.clone();
+                self.nix_watchdog = None;
+                let _ = fs::remove_file(NIX_ROLLBACK_MARKER);
+                eprintln!(
+                    "[ota-nix] ROLLBACK: only {count} healthy packet(s) in {}s; reverting NixOS generation to {prev_path}!",
+                    BOOT_WATCHDOG_TIMEOUT.as_secs()
+                );
+                let _ = run_nix_switch(&prev_path);
+            }
+        }
+
         let Some((started, count)) = self.boot_watchdog else {
             return false;
         };
@@ -234,14 +310,18 @@ fn download_verify_swap(
     let next = marker_path(target, "next");
     let prev = marker_path(target, "prev");
 
-    let status = Command::new("curl")
-        .args(["-fsSL", "--retry", "2", "--max-time", "30", url, "-o"])
-        .arg(&next)
-        .status()
-        .map_err(|e| format!("failed to spawn curl: {e}"))?;
-    if !status.success() {
-        let _ = fs::remove_file(&next);
-        return Err(format!("curl exited with {status} for {url}"));
+    if let Some(local_src) = url.strip_prefix("file://") {
+        fs::copy(local_src, &next).map_err(|e| format!("copy {local_src}: {e}"))?;
+    } else {
+        let status = Command::new("curl")
+            .args(["-fsSL", "--retry", "2", "--max-time", "30", url, "-o"])
+            .arg(&next)
+            .status()
+            .map_err(|e| format!("failed to spawn curl: {e}"))?;
+        if !status.success() {
+            let _ = fs::remove_file(&next);
+            return Err(format!("curl exited with {status} for {url}"));
+        }
     }
 
     let bytes = fs::read(&next).map_err(|e| format!("read staged file: {e}"))?;
@@ -282,6 +362,91 @@ pub fn parse_hex_sha256(hex: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+pub fn is_valid_nix_base32(s: &str) -> bool {
+    s.len() == 32
+        && s.bytes().all(
+            |b| matches!(b, b'0'..=b'9' | b'a'..=b'd' | b'f'..=b'n' | b'p'..=b's' | b'v'..=b'z'),
+        )
+}
+
+/// Parses `/nix/store/<32-char-nix-base32>-nixos-system-<host>-orbit` into `(hash_bytes, host)`.
+pub fn parse_nix_store_path(path: &str) -> Option<([u8; 32], String)> {
+    let rest = path.trim().strip_prefix("/nix/store/")?;
+    if rest.len() < 34 || rest.as_bytes()[32] != b'-' {
+        return None;
+    }
+    let hash_str = &rest[..32];
+    if !is_valid_nix_base32(hash_str) {
+        return None;
+    }
+    let name = &rest[33..];
+    let host = name.strip_prefix("nixos-system-")?.strip_suffix("-orbit")?;
+    if host.is_empty() || host.len() > 16 {
+        return None;
+    }
+    let mut hash_bytes = [0u8; 32];
+    hash_bytes.copy_from_slice(hash_str.as_bytes());
+    Some((hash_bytes, host.to_string()))
+}
+
+fn switch_nixos_closure(cache_url: &str, store_path: &str) -> Result<(), String> {
+    let prev = fs::read_link("/run/current-system")
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned());
+
+    if !Path::new(store_path).exists() {
+        let st = Command::new("nix")
+            .args([
+                "--extra-experimental-features",
+                "nix-command",
+                "copy",
+                "--from",
+                cache_url,
+                store_path,
+            ])
+            .status()
+            .map_err(|e| format!("failed to spawn nix copy: {e}"))?;
+        if !st.success() {
+            return Err(format!("nix copy failed with {st}"));
+        }
+    }
+
+    if let Some(ref prev_path) = prev {
+        if let Some(parent) = Path::new(NIX_ROLLBACK_MARKER).parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(NIX_ROLLBACK_MARKER, prev_path.as_bytes());
+    }
+
+    if let Err(e) = run_nix_switch(store_path) {
+        let _ = fs::remove_file(NIX_ROLLBACK_MARKER);
+        if let Some(ref prev_path) = prev {
+            let _ = run_nix_switch(prev_path);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+fn run_nix_switch(store_path: &str) -> Result<(), String> {
+    let set_st = Command::new("nix-env")
+        .args(["-p", "/nix/var/nix/profiles/system", "--set", store_path])
+        .status()
+        .map_err(|e| format!("nix-env --set failed: {e}"))?;
+    if !set_st.success() {
+        return Err(format!("nix-env --set exited {set_st}"));
+    }
+    let switcher = format!("{store_path}/bin/switch-to-configuration");
+    let sw_st = Command::new(&switcher)
+        .arg("switch")
+        .status()
+        .map_err(|e| format!("switch-to-configuration failed: {e}"))?;
+    if !sw_st.success() {
+        return Err(format!("switch-to-configuration exited {sw_st}"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -316,5 +481,20 @@ mod tests {
         assert_eq!(fs::read(&target).unwrap(), b"old-binary-v1");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_valid_and_rejects_invalid_nix_store_paths() {
+        let valid = "/nix/store/0123456789abcdfghijklmnpqrsvwxyz-nixos-system-iowa-orbit";
+        let (h, host) = parse_nix_store_path(valid).unwrap();
+        assert_eq!(&h, b"0123456789abcdfghijklmnpqrsvwxyz");
+        assert_eq!(host, "iowa");
+
+        // Invalid base32 letter 'e' or path traversal must be rejected.
+        assert!(parse_nix_store_path(
+            "/nix/store/eeee456789abcdfghijklmnpqrsvwxyz-nixos-system-iowa-orbit"
+        )
+        .is_none());
+        assert!(parse_nix_store_path("/etc/passwd").is_none());
     }
 }
