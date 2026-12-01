@@ -8,10 +8,11 @@
 
 use orbit_proto::{
     encode_stripe, reconstruct_stripe, verify_hmac_sha256, ControlAction, ControlPayload,
-    GuestbookEntry, GuestbookStripe, HeartbeatPayload, OrbitPacket, OtaWavePayload, PacketKind,
-    RouteHop, WebAssetChunk, ASSET_INDEX_HTML, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
-    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_GUESTBOOK,
-    RING_HEARTBEAT, RING_WEB_CONTENT, WEB_CHUNK_MAX_DATA,
+    GuestbookEntry, GuestbookStripe, HeartbeatPayload, OrbitPacket, OtaStager, OtaWavePayload,
+    PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, DEFAULT_DATA_SHARDS,
+    DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS,
+    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_SERVER, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT,
+    WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::execute_workspace_stripe;
 use std::env;
@@ -127,6 +128,7 @@ struct AluRuntime {
     pending_guestbook_entry: Option<(GuestbookEntry, Instant)>,
     pending_route_splice: Option<(u16, u8, [RouteHop; MAX_HOPS], Instant)>,
     last_ctrl_nonce: u64,
+    last_ota_nonce: u64,
 }
 
 impl Default for AluRuntime {
@@ -143,6 +145,7 @@ impl Default for AluRuntime {
             pending_guestbook_entry: None,
             pending_route_splice: None,
             last_ctrl_nonce: 0,
+            last_ota_nonce: 0,
         }
     }
 }
@@ -272,15 +275,25 @@ fn main() {
         &format!(r#"{{"event":"alu_boot","pid":{pid},"ts":{}}}"#, now_ms()),
     );
 
+    let mut ota = OtaStager::new();
     let mut rt = AluRuntime::default();
     let mut rx_buf = [0u8; 2048];
     let mut tx_buf = [0u8; 2048];
 
     loop {
+        if ota.should_rollback_now() {
+            drop(sock);
+            ota.exec_in_place(false);
+        }
+
         let (n, _src) = match sock.recv_from(&mut rx_buf) {
             Ok(v) => v,
             Err(_) => {
                 rt.expire_transient_state(Instant::now());
+                if ota.is_ready_to_exec() {
+                    drop(sock);
+                    ota.exec_in_place(true);
+                }
                 continue;
             }
         };
@@ -305,8 +318,14 @@ fn main() {
 
         match pkt.kind {
             PacketKind::Control => handle_control(&sock, &cfg, &mut rt, &pkt),
-            PacketKind::OtaWave => handle_ota_return(&sock, &cfg, &pkt),
-            _ => handle_stripe_shard(&sock, &cfg, &mut rt, &pkt, start, &mut tx_buf),
+            PacketKind::OtaWave => handle_ota_return(&sock, &cfg, &mut rt, &ota, &pkt),
+            _ => {
+                let completed_hb =
+                    handle_stripe_shard(&sock, &cfg, &mut rt, &pkt, start, &mut tx_buf);
+                if completed_hb {
+                    ota.record_healthy_packet();
+                }
+            }
         }
     }
 }
@@ -353,7 +372,13 @@ fn handle_control(sock: &UdpSocket, cfg: &AluConfig, rt: &mut AluRuntime, pkt: &
     }
 }
 
-fn handle_ota_return(sock: &UdpSocket, cfg: &AluConfig, pkt: &OrbitPacket) {
+fn handle_ota_return(
+    sock: &UdpSocket,
+    cfg: &AluConfig,
+    rt: &mut AluRuntime,
+    ota: &OtaStager,
+    pkt: &OrbitPacket,
+) {
     let Some(wave) = OtaWavePayload::decode(&pkt.payload[..pkt.payload_len as usize]) else {
         return;
     };
@@ -361,9 +386,27 @@ fn handle_ota_return(sock: &UdpSocket, cfg: &AluConfig, pkt: &OrbitPacket) {
     let rtt_ms = now_ms().saturating_sub(pkt.lap_start_ms);
 
     eprintln!(
-        "[orbit-alu] golden wave v{} returned in {}ms (valid={} mask=0b{:04b})",
-        wave.target_version, rtt_ms, valid, wave.applied_mask
+        "[orbit-alu] golden wave v{} returned in {}ms (valid={} flags=0x{:02x} mask=0b{:04b} tag={:?})",
+        wave.target_version,
+        rtt_ms,
+        valid,
+        wave.flags,
+        wave.applied_mask,
+        wave.tag_str()
     );
+
+    if valid && wave.nonce > rt.last_ota_nonce {
+        rt.last_ota_nonce = wave.nonce;
+        if let Some(tag) = wave.tag_str() {
+            if (wave.flags & OTA_FLAG_EXEC_ALU) != 0 {
+                ota.stage_self_binary(tag, "orbit-alu", wave.config_bytes);
+            }
+            if (wave.flags & OTA_FLAG_EXEC_SERVER) != 0 {
+                ota.stage_server_mjs(tag, wave.config_bytes);
+            }
+        }
+    }
+
     emit_telemetry(
         sock,
         cfg.tel_addr,
@@ -385,20 +428,20 @@ fn handle_stripe_shard(
     pkt: &OrbitPacket,
     start: Instant,
     tx_buf: &mut [u8; 2048],
-) {
+) -> bool {
     let k = (pkt.data_shards as usize).clamp(1, DEFAULT_DATA_SHARDS);
     let m = (pkt.parity_shards as usize).min(DEFAULT_PARITY_SHARDS);
     let total = k + m;
     let shard_idx = pkt.shard_idx as usize;
 
     if shard_idx >= DEFAULT_TOTAL_SHARDS || (pkt.payload_len as usize) > DEFAULT_SHARD_LEN {
-        return;
+        return false;
     }
 
     let slot_i = rt.find_or_allocate_slot(pkt);
     let bit = 1u8 << shard_idx;
     if (rt.slots[slot_i].received_mask & bit) != 0 {
-        return;
+        return false;
     }
     rt.slots[slot_i].received_mask |= bit;
 
@@ -407,7 +450,7 @@ fn handle_stripe_shard(
         if rt.slots[slot_i].received_mask.count_ones() as u8 >= rt.slots[slot_i].total_shards {
             rt.slots[slot_i].wipe();
         }
-        return;
+        return false;
     }
 
     let plen = pkt.payload_len as usize;
@@ -415,7 +458,7 @@ fn handle_stripe_shard(
 
     // Trigger reconstruction the moment any `k` shards arrive out of `k + m`.
     if rt.slots[slot_i].received_mask.count_ones() as usize != k {
-        return;
+        return false;
     }
 
     let mut present: [Option<&[u8]>; DEFAULT_TOTAL_SHARDS] = [None; DEFAULT_TOTAL_SHARDS];
@@ -439,7 +482,7 @@ fn handle_stripe_shard(
             Ok(h) => h,
             Err(_) => {
                 rt.slots[slot_i].wipe();
-                return;
+                return false;
             }
         }
     };
@@ -473,6 +516,7 @@ fn handle_stripe_shard(
             start,
             tx_buf,
         );
+        return true;
     } else if tmpl.ring_id == RING_WEB_CONTENT {
         process_web_stripe(sock, cfg, rt, &tmpl, &mut stripe_buf, k, m, healed, tx_buf);
     } else if tmpl.ring_id == RING_GUESTBOOK {
@@ -480,6 +524,7 @@ fn handle_stripe_shard(
     } else {
         process_workspace_stripe(sock, cfg, rt, &tmpl, &mut stripe_buf, k, m, healed, tx_buf);
     }
+    false
 }
 
 /// Format of signed Mission Control -> ALU guestbook impulse:

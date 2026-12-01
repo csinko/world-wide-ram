@@ -7,15 +7,20 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 
 pub mod crypto;
+#[cfg(feature = "std")]
+pub mod ota;
 pub mod packet;
 pub mod rs;
 pub mod web;
 
 pub use crypto::{hmac_sha256, sha256, verify_hmac_sha256};
+#[cfg(feature = "std")]
+pub use ota::{parse_hex_sha256, OtaStager, DEFAULT_OTA_BASE_URL};
 pub use packet::{
     ControlAction, ControlPayload, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload,
     PacketKind, RegFile, RouteHop, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN,
-    DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, HEADER_SIZE, MAX_HOPS, MAX_PAYLOAD, RING_GUESTBOOK,
+    DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, HEADER_SIZE, MAX_HOPS, MAX_PAYLOAD,
+    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER, RING_GUESTBOOK,
     RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE,
 };
 pub use rs::{encode_stripe, reconstruct_stripe, RsError, MAX_SHARDS};

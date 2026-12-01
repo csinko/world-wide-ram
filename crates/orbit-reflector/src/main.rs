@@ -7,7 +7,8 @@
 //! 2-second rollback watchdog) and signed mid-flight route splicing.
 
 use orbit_proto::{
-    ControlAction, ControlPayload, OrbitPacket, OtaWavePayload, PacketKind, RouteHop, MAX_HOPS,
+    ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind, RouteHop,
+    MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR,
 };
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -173,7 +174,9 @@ impl ReflectorState {
 fn main() {
     let cfg = ReflectorConfig::from_env_and_args();
     let sock = UdpSocket::bind(&cfg.bind_addr).expect("failed to bind orbit-reflector");
+    let _ = sock.set_read_timeout(Some(Duration::from_millis(20)));
     let mut st = ReflectorState::new(cfg.region_id);
+    let mut ota = OtaStager::new();
 
     eprintln!(
         "[orbit-reflector:{} id={}] listening on {} (v{}, sim_delay={}ms, loss={:.2}%)",
@@ -189,9 +192,20 @@ fn main() {
     let mut tx_buf = [0u8; 2048];
 
     loop {
+        if ota.should_rollback_now() {
+            drop(sock);
+            ota.exec_in_place(false);
+        }
+
         let (n, _src) = match sock.recv_from(&mut rx_buf) {
             Ok(v) => v,
-            Err(_) => continue,
+            Err(_) => {
+                if ota.is_ready_to_exec() {
+                    drop(sock);
+                    ota.exec_in_place(true);
+                }
+                continue;
+            }
         };
         let t_in = Instant::now();
         st.tick_timers(t_in, &cfg.region_name);
@@ -226,11 +240,14 @@ fn main() {
         }
 
         if pkt.kind == PacketKind::OtaWave {
-            if !handle_ota_wave(&sock, &cfg, &mut st, &mut pkt) {
+            if !handle_ota_wave(&sock, &cfg, &mut st, &ota, &mut pkt) {
                 continue;
             }
-        } else if let Some((_, ref mut healthy)) = st.pending_watchdog {
-            *healthy += 1;
+        } else {
+            ota.record_healthy_packet();
+            if let Some((_, ref mut healthy)) = st.pending_watchdog {
+                *healthy += 1;
+            }
         }
 
         apply_route_splice(&cfg, &st, &mut pkt);
@@ -317,6 +334,7 @@ fn handle_ota_wave(
     sock: &UdpSocket,
     cfg: &ReflectorConfig,
     st: &mut ReflectorState,
+    ota: &OtaStager,
     pkt: &mut OrbitPacket,
 ) -> bool {
     let Some(mut wave) = OtaWavePayload::decode(&pkt.payload[..pkt.payload_len as usize]) else {
@@ -330,6 +348,12 @@ fn handle_ota_wave(
     st.active_version = wave.target_version;
     st.last_nonce = wave.nonce;
     st.pending_watchdog = Some((Instant::now(), 0));
+
+    if (wave.flags & OTA_FLAG_EXEC_REFLECTOR) != 0 {
+        if let Some(tag) = wave.tag_str() {
+            ota.stage_self_binary(tag, "orbit-reflector", wave.config_bytes);
+        }
+    }
 
     wave.applied_mask |= 1u8 << cfg.region_id.min(7);
     pkt.payload_len = wave.encode(&mut pkt.payload) as u16;

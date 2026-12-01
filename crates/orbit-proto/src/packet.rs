@@ -251,10 +251,15 @@ impl HeartbeatPayload {
     }
 }
 
-/// Authenticated "Golden Wave" payload for zero-SSH rolling updates across reflectors.
+pub const OTA_FLAG_EXEC_ALU: u8 = 0x01;
+pub const OTA_FLAG_EXEC_REFLECTOR: u8 = 0x02;
+pub const OTA_FLAG_EXEC_SERVER: u8 = 0x04;
+
+/// Authenticated "Golden Wave" payload for zero-SSH rolling updates across reflectors and ALU.
 ///
-/// Each reflector verifies `mac` and a strictly increasing `nonce`, flips its
-/// active version slot, sets its bit in `applied_mask`, and forwards the wave.
+/// Each node verifies `mac` and a strictly increasing `nonce`, optionally stages
+/// the SHA-256-pinned binary (`config_bytes`) for `tag` in a background thread,
+/// flips its active version slot, sets its bit in `applied_mask`, and forwards the wave.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OtaWavePayload {
     pub target_version: u8,
@@ -262,18 +267,44 @@ pub struct OtaWavePayload {
     pub nonce: u64,
     pub applied_mask: u8,
     pub config_bytes: [u8; 32],
+    pub tag: [u8; 16],
     pub mac: [u8; 32],
 }
 
 impl OtaWavePayload {
-    pub const SIZE: usize = 76;
+    pub const LEGACY_SIZE: usize = 76;
+    pub const SIZE: usize = 92;
 
-    fn signing_body(&self) -> [u8; 42] {
-        let mut body = [0u8; 42];
+    pub fn set_tag(&mut self, s: &str) {
+        self.tag = [0u8; 16];
+        let b = s.as_bytes();
+        let n = b.len().min(16);
+        self.tag[..n].copy_from_slice(&b[..n]);
+    }
+
+    pub fn tag_str(&self) -> Option<&str> {
+        let len = self.tag.iter().position(|&b| b == 0).unwrap_or(16);
+        if len == 0 {
+            return None;
+        }
+        let s = core::str::from_utf8(&self.tag[..len]).ok()?;
+        if s.contains("..")
+            || !s
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_'))
+        {
+            return None;
+        }
+        Some(s)
+    }
+
+    fn signing_body(&self) -> [u8; 58] {
+        let mut body = [0u8; 58];
         body[0] = self.target_version;
         body[1] = self.flags;
         body[2..10].copy_from_slice(&self.nonce.to_be_bytes());
         body[10..42].copy_from_slice(&self.config_bytes);
+        body[42..58].copy_from_slice(&self.tag);
         body
     }
 
@@ -284,7 +315,11 @@ impl OtaWavePayload {
 
     pub fn verify(&self, secret: &[u8]) -> bool {
         let body = self.signing_body();
-        crate::crypto::verify_hmac_sha256(secret, &body, &self.mac)
+        if crate::crypto::verify_hmac_sha256(secret, &body, &self.mac) {
+            return true;
+        }
+        // Accept legacy 42-byte signing body when tag is empty (dry-run version flip).
+        self.tag == [0u8; 16] && crate::crypto::verify_hmac_sha256(secret, &body[..42], &self.mac)
     }
 
     pub fn encode(&self, out: &mut [u8]) -> usize {
@@ -295,23 +330,29 @@ impl OtaWavePayload {
         out[11] = 0;
         out[12..44].copy_from_slice(&self.config_bytes);
         out[44..76].copy_from_slice(&self.mac);
+        out[76..92].copy_from_slice(&self.tag);
         Self::SIZE
     }
 
     pub fn decode(inp: &[u8]) -> Option<Self> {
-        if inp.len() < Self::SIZE {
+        if inp.len() < Self::LEGACY_SIZE {
             return None;
         }
         let mut config_bytes = [0u8; 32];
         let mut mac = [0u8; 32];
+        let mut tag = [0u8; 16];
         config_bytes.copy_from_slice(&inp[12..44]);
         mac.copy_from_slice(&inp[44..76]);
+        if inp.len() >= Self::SIZE {
+            tag.copy_from_slice(&inp[76..92]);
+        }
         Some(Self {
             target_version: inp[0],
             flags: inp[1],
             nonce: u64::from_be_bytes(inp[2..10].try_into().ok()?),
             applied_mask: inp[10],
             config_bytes,
+            tag,
             mac,
         })
     }
@@ -643,20 +684,23 @@ mod tests {
     fn ota_wave_signature_verification() {
         let mut wave = OtaWavePayload {
             target_version: 2,
-            flags: 0,
+            flags: OTA_FLAG_EXEC_ALU,
             nonce: 12345,
             applied_mask: 0,
-            config_bytes: [0u8; 32],
+            config_bytes: [0xAB; 32],
+            tag: [0u8; 16],
             mac: [0u8; 32],
         };
+        wave.set_tag("v0.1.5");
         wave.sign(b"ota-key");
         let mut buf = [0u8; OtaWavePayload::SIZE];
         wave.encode(&mut buf);
 
         let mut decoded = OtaWavePayload::decode(&buf).unwrap();
         assert!(decoded.verify(b"ota-key"));
+        assert_eq!(decoded.tag_str(), Some("v0.1.5"));
 
-        // Modifying applied_mask during transit is allowed; target_version is signed.
+        // Modifying applied_mask during transit is allowed; target_version and tag are signed.
         decoded.applied_mask |= 0b0010;
         assert!(decoded.verify(b"ota-key"));
 

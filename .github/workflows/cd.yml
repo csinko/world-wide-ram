@@ -21,7 +21,7 @@ jobs:
       - name: Package release artifacts
         run: |
           mkdir -p dist
-          cp target/release/orbit target/release/orbit-alu target/release/orbit-assassin target/release/orbit-reflector target/release/orbit-sim dist/
+          cp target/release/orbit target/release/orbit-alu target/release/orbit-reflector target/release/orbit-assassin target/release/orbit-sim mission-control/server.mjs dist/
           (cd dist && sha256sum * > SHA256SUMS.txt)
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

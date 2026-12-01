@@ -5,10 +5,11 @@
 
 use orbit_lang::compile_source;
 use orbit_proto::{
-    encode_stripe, ControlAction, ControlPayload, GuestbookEntry, GuestbookStripe,
-    HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload, PacketKind, RouteHop, WebAssetChunk,
-    ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
-    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, RING_GUESTBOOK,
+    encode_stripe, parse_hex_sha256, ControlAction, ControlPayload, GuestbookEntry,
+    GuestbookStripe, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload, PacketKind,
+    RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC, DEFAULT_DATA_SHARDS,
+    DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS,
+    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER, RING_GUESTBOOK,
     RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::{execute_chunk, pack_workspace_stripe, WORKSPACE_HDR_LEN};
@@ -457,16 +458,51 @@ fn cmd_deploy_wave(args: &[String], dotenv: &DotEnv) {
     let route = parse_route_with_home(args, home, dotenv);
     let via_override: Option<SocketAddrV4> = cfg_opt(args, "--via", "ORBIT_VIA", dotenv)
         .map(|s| s.parse().expect("invalid --via ip:port"));
+    let entry_override: Option<SocketAddrV4> = cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv)
+        .map(|s| s.parse().expect("invalid --entry ip:port"));
+
+    let target = arg_val(args, "--target");
+    let tag_opt = arg_val(args, "--tag");
+    let sha_opt = arg_val(args, "--sha256");
+
+    let (flags, direct_to_alu) = match target.as_deref() {
+        None => (0u8, false),
+        Some("reflector") => (OTA_FLAG_EXEC_REFLECTOR, false),
+        Some("alu") => (OTA_FLAG_EXEC_ALU, true),
+        Some("server") => (OTA_FLAG_EXEC_SERVER, true),
+        Some(other) => {
+            eprintln!("invalid --target '{other}' (expected reflector, alu, or server)");
+            process::exit(1);
+        }
+    };
+
+    let config_bytes = if flags != 0 {
+        let hex = sha_opt.expect("--sha256 <64-hex> is required with --target");
+        parse_hex_sha256(&hex).expect("invalid --sha256 (expected 64 hex chars)")
+    } else {
+        [0u8; 32]
+    };
 
     let now = now_ms();
     let mut wave = OtaWavePayload {
         target_version: version,
-        flags: 0,
+        flags,
         nonce: now,
         applied_mask: 0,
-        config_bytes: [0u8; 32],
+        config_bytes,
+        tag: [0u8; 16],
         mac: [0u8; 32],
     };
+    if let Some(ref tag) = tag_opt {
+        wave.set_tag(tag);
+        if wave.tag_str().is_none() {
+            eprintln!("invalid --tag '{tag}' (must be <=16 ASCII [a-zA-Z0-9._-])");
+            process::exit(1);
+        }
+    } else if flags != 0 {
+        eprintln!("--tag <release-tag> is required with --target");
+        process::exit(1);
+    }
     wave.sign(secret.as_bytes());
 
     let mut pkt = OrbitPacket {
@@ -480,19 +516,31 @@ fn cmd_deploy_wave(args: &[String], dotenv: &DotEnv) {
     pkt.payload_len = wave.encode(&mut pkt.payload) as u16;
 
     let mut tx_buf = [0u8; 2048];
-    if let Some(next_hop) = pkt.advance_hop() {
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind OTA UDP socket");
+    if direct_to_alu {
         if let Some(len) = pkt.encode(&mut tx_buf) {
-            let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind OTA UDP socket");
+            let dst = entry_override.unwrap_or(home);
+            let _ = sock.send_to(&tx_buf[..len], dst);
+        }
+        println!(
+            "sent signed atomic OTA wave v{version} (target={}, tag={}) directly to ALU {}",
+            target.as_deref().unwrap_or("alu"),
+            tag_opt.as_deref().unwrap_or("-"),
+            entry_override.unwrap_or(home),
+        );
+    } else if let Some(next_hop) = pkt.advance_hop() {
+        if let Some(len) = pkt.encode(&mut tx_buf) {
             let dst = via_override
                 .unwrap_or_else(|| SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port));
             let _ = sock.send_to(&tx_buf[..len], dst);
         }
+        println!(
+            "launched golden wave OTA v{version} (target={}, tag={}) around {} reflectors (HMAC-SHA256, zero SSH)",
+            target.as_deref().unwrap_or("dry-run"),
+            tag_opt.as_deref().unwrap_or("-"),
+            route.len().saturating_sub(1)
+        );
     }
-
-    println!(
-        "launched golden wave OTA v{version} around {} reflectors (HMAC-SHA256, zero SSH)",
-        route.len().saturating_sub(1)
-    );
 }
 
 fn cmd_hibernate(args: &[String], dotenv: &DotEnv) {
