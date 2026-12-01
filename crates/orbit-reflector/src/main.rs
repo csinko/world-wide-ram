@@ -7,8 +7,8 @@
 //! 2-second rollback watchdog) and signed mid-flight route splicing.
 
 use orbit_proto::{
-    trace, ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind, RouteHop,
-    MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_NIX_SWITCH,
+    trace, ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind,
+    RouteHop, MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_NIX_SWITCH,
 };
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};

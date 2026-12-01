@@ -25,12 +25,25 @@ impl ScalarType {
     pub fn is_signed(self) -> bool {
         matches!(self, Self::I32 | Self::I64)
     }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::U8 => "u8",
+            Self::U16 => "u16",
+            Self::U32 => "u32",
+            Self::I32 => "i32",
+            Self::U64 => "u64",
+            Self::I64 => "i64",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub enum DeclKind {
     Reg {
         ty: ScalarType,
+        len: usize,
+        is_array: bool,
         init: i64,
     },
     Ring {
@@ -85,6 +98,7 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+    UShr,
 }
 
 #[derive(Debug, Clone)]
@@ -93,9 +107,11 @@ pub enum Expr {
     Bool(bool),
     Local(String),
     RegField(String),
+    RegIndex { field: String, idx: Box<Expr> },
     PktLen,
     PktIdx,
     PktIsLast,
+    PktTotal,
     PktGet(Box<Expr>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
@@ -120,6 +136,12 @@ pub enum Stmt {
         expr: Expr,
         line: usize,
     },
+    AssignRegIndex {
+        field: String,
+        idx: Expr,
+        expr: Expr,
+        line: usize,
+    },
     AssignPkt {
         idx: Expr,
         val: Expr,
@@ -133,6 +155,12 @@ pub enum Stmt {
     While {
         cond: Expr,
         body: Vec<Stmt>,
+    },
+    Break {
+        line: usize,
+    },
+    Continue {
+        line: usize,
     },
     CommitStar {
         day: Expr,

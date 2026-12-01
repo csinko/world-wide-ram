@@ -137,7 +137,28 @@ impl<'a> Parser<'a> {
                 self.bump();
                 let name = self.expect_ident()?;
                 self.expect(&TokenKind::Colon)?;
-                let ty = self.parse_scalar_type()?;
+                let (ty, len, is_array) = if self.peek().kind == TokenKind::LBracket {
+                    self.bump();
+                    let elem_ty = self.parse_scalar_type()?;
+                    self.expect(&TokenKind::Semi)?;
+                    let arr_len = match self.bump().kind {
+                        TokenKind::Int(v) if v > 0 => v as usize,
+                        ref other => {
+                            return Err(CheckError::new(
+                                "E015",
+                                line,
+                                format!(
+                                    "expected positive register array length, found {:?}",
+                                    other
+                                ),
+                            ));
+                        }
+                    };
+                    self.expect(&TokenKind::RBracket)?;
+                    (elem_ty, arr_len, true)
+                } else {
+                    (self.parse_scalar_type()?, 1, false)
+                };
                 let init = if self.peek().kind == TokenKind::Eq {
                     self.bump();
                     let neg = self.peek().kind == TokenKind::Minus;
@@ -169,7 +190,12 @@ impl<'a> Parser<'a> {
                 Ok(Decl {
                     tier: Some(tier),
                     name,
-                    kind: DeclKind::Reg { ty, init },
+                    kind: DeclKind::Reg {
+                        ty,
+                        len,
+                        is_array,
+                        init,
+                    },
                     line,
                 })
             }
@@ -241,6 +267,27 @@ impl<'a> Parser<'a> {
         Ok(stmts)
     }
 
+    fn parse_assign_op(&mut self) -> Result<Option<BinOp>, CheckError> {
+        let op = match self.peek().kind {
+            TokenKind::Eq => None,
+            TokenKind::PlusEq => Some(BinOp::Add),
+            TokenKind::MinusEq => Some(BinOp::Sub),
+            TokenKind::StarEq => Some(BinOp::Mul),
+            TokenKind::AmpEq => Some(BinOp::BitAnd),
+            TokenKind::PipeEq => Some(BinOp::BitOr),
+            TokenKind::CaretEq => Some(BinOp::BitXor),
+            ref other => {
+                return Err(CheckError::new(
+                    "E010",
+                    self.line(),
+                    format!("expected assignment operator, found {:?}", other),
+                ));
+            }
+        };
+        self.bump();
+        Ok(op)
+    }
+
     fn parse_stmt(&mut self) -> Result<Stmt, CheckError> {
         let line = self.line();
         match self.peek().kind.clone() {
@@ -256,10 +303,42 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.expect(&TokenKind::Dot)?;
                 let field = self.expect_ident()?;
-                self.expect(&TokenKind::Eq)?;
-                let expr = self.parse_expr()?;
-                self.expect(&TokenKind::Semi)?;
-                Ok(Stmt::AssignReg { field, expr, line })
+                if self.peek().kind == TokenKind::LBracket {
+                    self.bump();
+                    let idx = self.parse_expr()?;
+                    self.expect(&TokenKind::RBracket)?;
+                    let compound = self.parse_assign_op()?;
+                    let rhs = self.parse_expr()?;
+                    self.expect(&TokenKind::Semi)?;
+                    let expr = match compound {
+                        Some(op) => Expr::Bin(
+                            op,
+                            Box::new(Expr::RegIndex {
+                                field: field.clone(),
+                                idx: Box::new(idx.clone()),
+                            }),
+                            Box::new(rhs),
+                        ),
+                        None => rhs,
+                    };
+                    Ok(Stmt::AssignRegIndex {
+                        field,
+                        idx,
+                        expr,
+                        line,
+                    })
+                } else {
+                    let compound = self.parse_assign_op()?;
+                    let rhs = self.parse_expr()?;
+                    self.expect(&TokenKind::Semi)?;
+                    let expr = match compound {
+                        Some(op) => {
+                            Expr::Bin(op, Box::new(Expr::RegField(field.clone())), Box::new(rhs))
+                        }
+                        None => rhs,
+                    };
+                    Ok(Stmt::AssignReg { field, expr, line })
+                }
             }
             TokenKind::KwIf => {
                 self.bump();
@@ -267,7 +346,11 @@ impl<'a> Parser<'a> {
                 let then_body = self.parse_block()?;
                 let else_body = if self.peek().kind == TokenKind::KwElse {
                     self.bump();
-                    self.parse_block()?
+                    if self.peek().kind == TokenKind::KwIf {
+                        vec![self.parse_stmt()?]
+                    } else {
+                        self.parse_block()?
+                    }
                 } else {
                     Vec::new()
                 };
@@ -282,6 +365,16 @@ impl<'a> Parser<'a> {
                 let cond = self.parse_expr()?;
                 let body = self.parse_block()?;
                 Ok(Stmt::While { cond, body })
+            }
+            TokenKind::KwBreak => {
+                self.bump();
+                self.expect(&TokenKind::Semi)?;
+                Ok(Stmt::Break { line })
+            }
+            TokenKind::KwContinue => {
+                self.bump();
+                self.expect(&TokenKind::Semi)?;
+                Ok(Stmt::Continue { line })
             }
             TokenKind::KwCommitStar => {
                 self.bump();
@@ -315,16 +408,28 @@ impl<'a> Parser<'a> {
                 self.expect(&TokenKind::LBracket)?;
                 let idx = self.parse_expr()?;
                 self.expect(&TokenKind::RBracket)?;
-                self.expect(&TokenKind::Eq)?;
-                let val = self.parse_expr()?;
+                let compound = self.parse_assign_op()?;
+                let rhs = self.parse_expr()?;
                 self.expect(&TokenKind::Semi)?;
+                let val = match compound {
+                    Some(op) => Expr::Bin(
+                        op,
+                        Box::new(Expr::PktGet(Box::new(idx.clone()))),
+                        Box::new(rhs),
+                    ),
+                    None => rhs,
+                };
                 Ok(Stmt::AssignPkt { idx, val, line })
             }
             TokenKind::Ident(name) => {
                 self.bump();
-                self.expect(&TokenKind::Eq)?;
-                let expr = self.parse_expr()?;
+                let compound = self.parse_assign_op()?;
+                let rhs = self.parse_expr()?;
                 self.expect(&TokenKind::Semi)?;
+                let expr = match compound {
+                    Some(op) => Expr::Bin(op, Box::new(Expr::Local(name.clone())), Box::new(rhs)),
+                    None => rhs,
+                };
                 Ok(Stmt::AssignLocal { name, expr, line })
             }
             other => Err(CheckError::new(
@@ -414,6 +519,7 @@ impl<'a> Parser<'a> {
             let op = match self.peek().kind {
                 TokenKind::Shl => BinOp::Shl,
                 TokenKind::Shr => BinOp::Shr,
+                TokenKind::UShr => BinOp::UShr,
                 _ => break,
             };
             self.bump();
@@ -493,7 +599,17 @@ impl<'a> Parser<'a> {
                 self.bump();
                 self.expect(&TokenKind::Dot)?;
                 let field = self.expect_ident()?;
-                Ok(Expr::RegField(field))
+                if self.peek().kind == TokenKind::LBracket {
+                    self.bump();
+                    let idx = self.parse_expr()?;
+                    self.expect(&TokenKind::RBracket)?;
+                    Ok(Expr::RegIndex {
+                        field,
+                        idx: Box::new(idx),
+                    })
+                } else {
+                    Ok(Expr::RegField(field))
+                }
             }
             TokenKind::Ident(name) if name == "pkt" => {
                 self.bump();
@@ -504,11 +620,12 @@ impl<'a> Parser<'a> {
                         "len" => Ok(Expr::PktLen),
                         "idx" => Ok(Expr::PktIdx),
                         "is_last" => Ok(Expr::PktIsLast),
+                        "total_chunks" => Ok(Expr::PktTotal),
                         other => Err(CheckError::new(
                             "E018",
                             line,
                             format!(
-                                "unknown packet property 'pkt.{other}' (valid: len, idx, is_last)"
+                                "unknown packet property 'pkt.{other}' (valid: len, idx, is_last, total_chunks)"
                             ),
                         )),
                     }

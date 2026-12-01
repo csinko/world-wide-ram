@@ -16,6 +16,8 @@ pub enum TokenKind {
     KwIf,
     KwElse,
     KwWhile,
+    KwBreak,
+    KwContinue,
     KwTrue,
     KwFalse,
     KwCommitStar,
@@ -46,6 +48,12 @@ pub enum TokenKind {
     Star,
     Slash,
     Percent,
+    PlusEq,
+    MinusEq,
+    StarEq,
+    AmpEq,
+    PipeEq,
+    CaretEq,
     AndAnd,
     OrOr,
     Amp,
@@ -53,6 +61,7 @@ pub enum TokenKind {
     Caret,
     Shl,
     Shr,
+    UShr,
     Eof,
 }
 
@@ -113,14 +122,43 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
         }
 
         if c.is_ascii_digit() {
-            let start = i;
-            while i < bytes.len() && ((bytes[i] as char).is_ascii_digit() || bytes[i] == b'_') {
-                i += 1;
-            }
-            let raw: String = src[start..i].chars().filter(|&ch| ch != '_').collect();
-            let val: i64 = raw.parse().map_err(|_| {
-                CheckError::new("E002", line, format!("invalid integer literal '{raw}'"))
-            })?;
+            let val: i64 = if c == '0'
+                && matches!(bytes.get(i + 1), Some(b'x' | b'X' | b'b' | b'B'))
+            {
+                let radix = if matches!(bytes[i + 1], b'x' | b'X') {
+                    16
+                } else {
+                    2
+                };
+                i += 2;
+                let start = i;
+                while i < bytes.len()
+                    && ((bytes[i] as char).is_ascii_alphanumeric() || bytes[i] == b'_')
+                {
+                    i += 1;
+                }
+                let raw: String = src[start..i].chars().filter(|&ch| ch != '_').collect();
+                if raw.is_empty() {
+                    return Err(CheckError::new(
+                        "E002",
+                        line,
+                        "empty hex or binary integer literal",
+                    ));
+                }
+                let uval = u64::from_str_radix(&raw, radix).map_err(|_| {
+                    CheckError::new("E002", line, format!("invalid integer literal '{raw}'"))
+                })?;
+                uval as i64
+            } else {
+                let start = i;
+                while i < bytes.len() && ((bytes[i] as char).is_ascii_digit() || bytes[i] == b'_') {
+                    i += 1;
+                }
+                let raw: String = src[start..i].chars().filter(|&ch| ch != '_').collect();
+                raw.parse().map_err(|_| {
+                    CheckError::new("E002", line, format!("invalid integer literal '{raw}'"))
+                })?
+            };
             tokens.push(Token {
                 kind: TokenKind::Int(val),
                 line,
@@ -146,6 +184,8 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                 "if" => TokenKind::KwIf,
                 "else" => TokenKind::KwElse,
                 "while" => TokenKind::KwWhile,
+                "break" => TokenKind::KwBreak,
+                "continue" => TokenKind::KwContinue,
                 "true" => TokenKind::KwTrue,
                 "false" => TokenKind::KwFalse,
                 "commit_star" => TokenKind::KwCommitStar,
@@ -154,6 +194,15 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                 _ => TokenKind::Ident(word.to_string()),
             };
             tokens.push(Token { kind, line });
+            continue;
+        }
+
+        if c == '>' && bytes.get(i + 1) == Some(&b'>') && bytes.get(i + 2) == Some(&b'>') {
+            i += 3;
+            tokens.push(Token {
+                kind: TokenKind::UShr,
+                line,
+            });
             continue;
         }
 
@@ -190,6 +239,30 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             Some(('>', '>')) => {
                 i += 2;
                 TokenKind::Shr
+            }
+            Some(('+', '=')) => {
+                i += 2;
+                TokenKind::PlusEq
+            }
+            Some(('-', '=')) => {
+                i += 2;
+                TokenKind::MinusEq
+            }
+            Some(('*', '=')) => {
+                i += 2;
+                TokenKind::StarEq
+            }
+            Some(('&', '=')) => {
+                i += 2;
+                TokenKind::AmpEq
+            }
+            Some(('|', '=')) => {
+                i += 2;
+                TokenKind::PipeEq
+            }
+            Some(('^', '=')) => {
+                i += 2;
+                TokenKind::CaretEq
             }
             _ => {
                 i += 1;

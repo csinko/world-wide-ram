@@ -13,7 +13,9 @@ use orbit_proto::{
     OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE,
     WEB_CHUNK_MAX_DATA,
 };
-use orbit_vm::{execute_chunk, pack_workspace_stripe, WORKSPACE_HDR_LEN};
+use orbit_vm::{
+    execute_chunk_typed, max_elems_per_stripe, pack_workspace_stripe_typed, ElemEncoding,
+};
 use std::collections::HashMap;
 use std::env;
 use std::fs;
@@ -85,6 +87,18 @@ fn cmd_check(args: &[String]) {
                 rep.reg_bytes,
                 MemoryTier::Reg.max_bytes()
             );
+            for slot in &rep.reg_slots {
+                let end = slot.offset as usize + slot.total_bytes();
+                let ty_str = if slot.is_array {
+                    format!("[{}; {}]", slot.ty.name(), slot.len)
+                } else {
+                    slot.ty.name().to_string()
+                };
+                println!(
+                    "              {:>2}..{:<2}  {:<12} {:<10} = {}",
+                    slot.offset, end, slot.name, ty_str, slot.init
+                );
+            }
             println!(
                 "  @regional   {:>6} / {:>7} B",
                 rep.regional_bytes,
@@ -95,6 +109,21 @@ fn cmd_check(args: &[String]) {
                 rep.ocean_bytes,
                 MemoryTier::Ocean.max_bytes()
             );
+            for ring in &rep.rings {
+                let enc = ElemEncoding::from_scalar(ring.elem_ty);
+                let per_stripe = max_elems_per_stripe(img.code.len(), enc);
+                let est_stripes = ring.len.div_ceil(per_stripe);
+                println!(
+                    "              {} ring {}: [{}; {}] ({} B/elem wire, <= {} elems/stripe, <= {} stripes)",
+                    ring.tier.name(),
+                    ring.name,
+                    ring.elem_ty.name(),
+                    ring.len,
+                    enc.byte_size(),
+                    per_stripe,
+                    est_stripes
+                );
+            }
             println!("  bytecode    {:>6} /     960 B (1 page)", img.code.len());
             println!("  stateless   verified (kill -9 safe)");
         }
@@ -141,7 +170,7 @@ fn cmd_run(args: &[String]) {
         .unwrap_or(1024);
 
     let src = fs::read_to_string(orb_path).expect("failed to read .orb file");
-    let (img, _) = match compile_source(&src) {
+    let (img, rep) = match compile_source(&src) {
         Ok(v) => v,
         Err(errs) => {
             for e in errs {
@@ -151,11 +180,13 @@ fn cmd_run(args: &[String]) {
         }
     };
 
+    let enc = ElemEncoding::from_scalar(rep.primary_elem_type());
     let raw_bytes = fs::read(&input_path).expect("failed to read input file");
-    let elems = parse_input_elements(&raw_bytes, &format);
-    let chunk_cap = ((DEFAULT_STRIPE_LEN - WORKSPACE_HDR_LEN - img.code.len()) / 8)
-        .min(160)
-        .max(1);
+    let elems: Vec<i64> = parse_input_elements(&raw_bytes, &format)
+        .into_iter()
+        .map(|v| enc.normalize(v))
+        .collect();
+    let chunk_cap = max_elems_per_stripe(img.code.len(), enc);
     let mut chunks: Vec<Vec<i64>> = if elems.is_empty() {
         vec![Vec::new()]
     } else {
@@ -168,8 +199,7 @@ fn cmd_run(args: &[String]) {
 
     for lap in 1..=max_laps {
         for (idx, chunk) in chunks.iter_mut().enumerate() {
-            let is_last = (idx + 1) == total_chunks;
-            let outcome = execute_chunk(&img.code, &mut regs, chunk, idx, is_last);
+            let outcome = execute_chunk_typed(&img.code, &mut regs, chunk, idx, total_chunks, enc);
             total_steps += outcome.steps;
             if let Some((day, val)) = outcome.committed_star {
                 println!(
@@ -405,13 +435,12 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
         }
     };
 
+    let enc = ElemEncoding::from_scalar(rep.primary_elem_type());
     let raw_bytes = fs::read(&input_path).expect("failed to read input file");
     let elems = parse_input_elements(&raw_bytes, &format);
 
     let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind injector UDP socket");
-    let chunk_cap = ((DEFAULT_STRIPE_LEN - WORKSPACE_HDR_LEN - img.code.len()) / 8)
-        .min(160)
-        .max(1);
+    let chunk_cap = max_elems_per_stripe(img.code.len(), enc);
     let chunks: Vec<&[i64]> = if elems.is_empty() {
         vec![&[]]
     } else {
@@ -428,7 +457,7 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
     let prog = (((nanos ^ (nanos >> 32)) as u32) ^ process::id().rotate_left(16)).max(1);
     for (idx, chunk) in chunks.iter().enumerate() {
         let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
-        let used_len = pack_workspace_stripe(
+        let used_len = pack_workspace_stripe_typed(
             &mut stripe,
             idx as u16,
             total_chunks,
@@ -437,9 +466,13 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
             chunk,
             None,
             prog,
+            enc,
         );
         if trace::enabled() {
-            let elems: Vec<String> = chunk.iter().map(|v| v.to_string()).collect();
+            let elems: Vec<String> = chunk
+                .iter()
+                .map(|v| enc.normalize(*v).to_string())
+                .collect();
             let regs: String = img.init_regs.iter().map(|b| format!("{b:02x}")).collect();
             trace::emit(
                 &sock,
@@ -468,9 +501,11 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
     }
 
     println!(
-        "injected {orb_path} ({} B bytecode, {} {format} items across {total_chunks} RS stripes) into Ring {ring_id} (@reg {} B)",
+        "injected {orb_path} ({} B bytecode, {} {format} items [{}, {} B/elem] across {total_chunks} RS stripes) into Ring {ring_id} (@reg {} B)",
         img.code.len(),
         elems.len(),
+        enc.name(),
+        enc.byte_size(),
         rep.reg_bytes
     );
 }

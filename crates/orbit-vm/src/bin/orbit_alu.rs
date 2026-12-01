@@ -287,8 +287,14 @@ impl AluRuntime {
                     lap: slot.lap,
                     mask: slot.received_mask,
                     k: slot.template.data_shards,
-                    total: slot.template.data_shards.saturating_add(slot.template.parity_shards),
-                    age_ms: self.now.saturating_duration_since(slot.first_seen).as_millis(),
+                    total: slot
+                        .template
+                        .data_shards
+                        .saturating_add(slot.template.parity_shards),
+                    age_ms: self
+                        .now
+                        .saturating_duration_since(slot.first_seen)
+                        .as_millis(),
                 };
                 eprintln!(
                     "[orbit-alu] WARN incomplete Ring {} stripe={} lap={} mask=0b{:06b} ({}/{}) expired after {}ms",
@@ -555,7 +561,11 @@ fn main() {
         "[orbit-alu pid={pid}] listening on {} (0 bytes persistent RAM{})",
         sock.local_addr()
             .map_or_else(|_| cfg.bind_addr.clone(), |a| a.to_string()),
-        if inherited { ", socket handed in on stdin" } else { "" }
+        if inherited {
+            ", socket handed in on stdin"
+        } else {
+            ""
+        }
     );
     let mut ota = OtaStager::new();
     let mut rt = AluRuntime::default();
@@ -996,18 +1006,7 @@ fn process_web_stripe(
     let now = now_ms();
     let lap = tmpl.lap + 1;
     retransmit_rs_stripe(sock, rt.epoch, tmpl, stripe_buf, k, m, now, tx_buf);
-    maybe_replenish_twin(
-        sock,
-        cfg,
-        rt,
-        tmpl,
-        stripe_buf,
-        k,
-        m,
-        now,
-        false,
-        tx_buf,
-    );
+    maybe_replenish_twin(sock, cfg, rt, tmpl, stripe_buf, k, m, now, false, tx_buf);
 
     // Emit the passing wave chunk to Mission Control (`WWWB` binary datagram, zero local cache).
     if let Some(tel) = cfg.tel_addr {
@@ -1070,16 +1069,7 @@ fn process_guestbook_stripe(
     }
     retransmit_rs_stripe(sock, rt.epoch, &out_tmpl, stripe_buf, k, m, now, tx_buf);
     maybe_replenish_twin(
-        sock,
-        cfg,
-        rt,
-        &out_tmpl,
-        stripe_buf,
-        k,
-        m,
-        now,
-        true,
-        tx_buf,
+        sock, cfg, rt, &out_tmpl, stripe_buf, k, m, now, true, tx_buf,
     );
 
     // Emit the passing Ring 3 guestbook wave to Mission Control (`WWGB` binary datagram).
@@ -1158,16 +1148,7 @@ fn process_heartbeat_stripe(
 
     retransmit_rs_stripe(sock, rt.epoch, &out_tmpl, stripe_buf, k, m, now, tx_buf);
     maybe_replenish_twin(
-        sock,
-        cfg,
-        rt,
-        &out_tmpl,
-        stripe_buf,
-        k,
-        m,
-        now,
-        true,
-        tx_buf,
+        sock, cfg, rt, &out_tmpl, stripe_buf, k, m, now, true, tx_buf,
     );
 
     let chambers_alive = rt.ring0_chambers_alive(rt.now);
@@ -1233,17 +1214,18 @@ fn process_workspace_stripe(
         trace_skip(
             sock,
             tmpl,
-            if confirmed { "star_drain" } else { "star_handoff" },
+            if confirmed {
+                "star_drain"
+            } else {
+                "star_handoff"
+            },
         );
         if total_chunks > 1 {
             adopt(rt);
         }
         if !confirmed {
-            rt.transient_star_handoff = Some((
-                pending_day,
-                pending_val,
-                now_i + Duration::from_millis(800),
-            ));
+            rt.transient_star_handoff =
+                Some((pending_day, pending_val, now_i + Duration::from_millis(800)));
             retransmit_rs_stripe(sock, rt.epoch, tmpl, stripe_buf, k, m, now, tx_buf);
         }
         return;
@@ -1302,12 +1284,14 @@ fn process_workspace_stripe(
     if let Some(regs_in) = regs_in {
         let elem_count = u16::from_be_bytes([stripe_buf[4], stripe_buf[5]]) as usize;
         let code_len = u16::from_be_bytes([stripe_buf[6], stripe_buf[7]]) as usize;
+        let enc =
+            orbit_vm::ElemEncoding::from_flags(u16::from_be_bytes([stripe_buf[8], stripe_buf[9]]))
+                .unwrap_or(orbit_vm::ElemEncoding::I64);
         let data_start = orbit_vm::WORKSPACE_HDR_LEN + code_len;
-        let mut elems = String::with_capacity(elem_count * 8 + 2);
+        let mut elems = String::with_capacity(elem_count * 4 + 2);
         elems.push('[');
         for i in 0..elem_count {
-            let off = data_start + i * 8;
-            let v = i64::from_be_bytes(stripe_buf[off..off + 8].try_into().unwrap());
+            let v = enc.read_at(&stripe_buf[data_start..], i);
             if i > 0 {
                 elems.push(',');
             }
@@ -1666,7 +1650,11 @@ fn send_echo(sock: &UdpSocket, pkt: &OrbitPacket, tx_buf: &mut [u8; 2048]) {
         );
     }
     if let Some(len) = echo.encode(tx_buf) {
-        wire_send(sock, &tx_buf[..len], SocketAddrV4::new(Ipv4Addr::from(hop.ipv4), hop.port));
+        wire_send(
+            sock,
+            &tx_buf[..len],
+            SocketAddrV4::new(Ipv4Addr::from(hop.ipv4), hop.port),
+        );
     }
 }
 
@@ -1801,7 +1789,10 @@ mod kill_tests {
 
     fn program(src: &str, input: &str) -> Program {
         let (img, _) = compile_source(src).unwrap();
-        let elems: Vec<i64> = input.split_whitespace().map(|t| t.parse().unwrap()).collect();
+        let elems: Vec<i64> = input
+            .split_whitespace()
+            .map(|t| t.parse().unwrap())
+            .collect();
         let cap = ((DEFAULT_STRIPE_LEN - WORKSPACE_HDR_LEN - img.code.len()) / 8).clamp(1, 160);
         let chunks: Vec<Vec<i64>> = elems.chunks(cap).map(|c| c.to_vec()).collect();
         // Reference: `orbit run` semantics, one register file threaded through every chunk in order.
@@ -1809,7 +1800,7 @@ mod kill_tests {
         let mut work = chunks.clone();
         for lap in 1..10_000u64 {
             for (i, c) in work.iter_mut().enumerate() {
-                let o = execute_chunk(&img.code, &mut regs, c, i, i + 1 == chunks.len());
+                let o = execute_chunk(&img.code, &mut regs, c, i, chunks.len());
                 if let Some(star) = o.committed_star {
                     return Program {
                         code: img.code,
@@ -1867,7 +1858,9 @@ mod kill_tests {
     impl Sim {
         fn new(seed: u64) -> Self {
             let home = UdpSocket::bind("127.0.0.1:0").unwrap();
-            let refl: Vec<UdpSocket> = (0..3).map(|_| UdpSocket::bind("127.0.0.1:0").unwrap()).collect();
+            let refl: Vec<UdpSocket> = (0..3)
+                .map(|_| UdpSocket::bind("127.0.0.1:0").unwrap())
+                .collect();
             for r in &refl {
                 r.set_nonblocking(true).unwrap();
             }
@@ -1938,7 +1931,13 @@ mod kill_tests {
             }
         }
 
-        fn inject(&mut self, ring: u16, stripe_id: u32, stripe: &[u8; DEFAULT_STRIPE_LEN], used: usize) {
+        fn inject(
+            &mut self,
+            ring: u16,
+            stripe_id: u32,
+            stripe: &[u8; DEFAULT_STRIPE_LEN],
+            used: usize,
+        ) {
             let mut tmpl = OrbitPacket {
                 ring_id: ring,
                 stripe_id,
@@ -1996,7 +1995,9 @@ mod kill_tests {
                 let mut pkt = OrbitPacket::decode(&bytes).unwrap();
                 if region != 0 {
                     // Reflector: forward along the source route after its leg delay.
-                    let Some(next) = pkt.advance_hop() else { continue };
+                    let Some(next) = pkt.advance_hop() else {
+                        continue;
+                    };
                     let mut us = [0, 85_000, 120_000, 110_000][region as usize];
                     if pkt.route_dir == 1 {
                         us += 2_000;
@@ -2007,7 +2008,14 @@ mod kill_tests {
                     self.push(t + us, next.region_id, buf[..n].to_vec());
                     continue;
                 }
-                let id: PktId = (pkt.ring_id, pkt.stripe_id, pkt.lap, pkt.park, pkt.shard_idx, pkt.echo);
+                let id: PktId = (
+                    pkt.ring_id,
+                    pkt.stripe_id,
+                    pkt.lap,
+                    pkt.park,
+                    pkt.shard_idx,
+                    pkt.echo,
+                );
                 if self.out.arrivals > self.drop_after && self.drops.contains(&id) {
                     self.out.dropped += 1;
                     continue;
@@ -2038,9 +2046,14 @@ mod kill_tests {
                 let was_done = self.rt.find_slot(&pkt).map(|i| self.rt.slots[i].completed);
                 handle_stripe_shard(&self.home, &self.cfg, &mut self.rt, &pkt, now, &mut self.tx);
                 SEND_BUDGET.with(|b| b.set(None));
-                let done = self.rt.find_slot(&pkt).is_some_and(|i| self.rt.slots[i].completed);
+                let done = self
+                    .rt
+                    .find_slot(&pkt)
+                    .is_some_and(|i| self.rt.slots[i].completed);
                 if done && was_done != Some(true) {
-                    self.out.decoded_at.push((idx, pkt.ring_id, pkt.stripe_id, pkt.lap, pkt.park));
+                    self.out
+                        .decoded_at
+                        .push((idx, pkt.ring_id, pkt.stripe_id, pkt.lap, pkt.park));
                 }
                 if let Some((day, val, _)) = self.rt.transient_star_handoff {
                     self.out.stars.insert((day, val));
@@ -2101,10 +2114,17 @@ mod kill_tests {
             o.stars,
             p.answer
         );
-        assert!(o.stars.contains(&p.answer), "{what}: no answer (stripe lost?) {o:?}");
+        assert!(
+            o.stars.contains(&p.answer),
+            "{what}: no answer (stripe lost?) {o:?}"
+        );
         let end = o.last_tx_us.values().copied().max().unwrap_or(0);
         for chamber in [0u32, 1] {
-            let last = o.last_tx_us.get(&(RING_HEARTBEAT, chamber)).copied().unwrap_or(0);
+            let last = o
+                .last_tx_us
+                .get(&(RING_HEARTBEAT, chamber))
+                .copied()
+                .unwrap_or(0);
             assert!(
                 end.saturating_sub(last) < 2 * LAP_US,
                 "{what}: heartbeat chamber {chamber} lost (last seen {last} us, end {end} us)"
@@ -2118,7 +2138,14 @@ mod kill_tests {
         let n = clean.arrivals;
         let mut checked = 0;
         for at in (0..n).step_by(stride) {
-            let o = run(p, &[Kill { at_arrival: at, sends_before_death: None }], seed);
+            let o = run(
+                p,
+                &[Kill {
+                    at_arrival: at,
+                    sends_before_death: None,
+                }],
+                seed,
+            );
             assert_safe(p, &o, &format!("kill before arrival {at}"));
             checked += 1;
         }
@@ -2146,12 +2173,19 @@ mod kill_tests {
 
     #[test]
     fn no_kill_matches_reference_laps() {
-        for (p, name) in [(program(DAY1_P1, DAY1_SAMPLE), "1 stripe"), (x9(), "2 stripes")] {
+        for (p, name) in [
+            (program(DAY1_P1, DAY1_SAMPLE), "1 stripe"),
+            (x9(), "2 stripes"),
+        ] {
             let o = run(&p, &[], 7);
             assert_safe(&p, &o, name);
             // Injected at ~150 ms; the star arrives on lap `laps` (first pass = lap 1).
             let lap_of_star = o.first_star_us.unwrap() / LAP_US;
-            assert!(lap_of_star <= p.laps + 1, "{name}: star on lap {lap_of_star}, reference {}", p.laps);
+            assert!(
+                lap_of_star <= p.laps + 1,
+                "{name}: star on lap {lap_of_star}, reference {}",
+                p.laps
+            );
         }
     }
 
@@ -2172,7 +2206,14 @@ mod kill_tests {
             .collect();
         assert!(points.len() >= 2, "{points:?}");
         for at in points {
-            let o = run(&p, &[Kill { at_arrival: at, sends_before_death: None }], 11);
+            let o = run(
+                &p,
+                &[Kill {
+                    at_arrival: at,
+                    sends_before_death: None,
+                }],
+                11,
+            );
             assert_safe(&p, &o, &format!("kill after last chunk (arrival {at})"));
         }
     }
@@ -2184,8 +2225,19 @@ mod kill_tests {
         let clean = run(&p, &[], 13);
         assert!(!clean.held3_after.is_empty());
         for &(at, _) in clean.held3_after.iter().step_by(3) {
-            let o = run(&p, &[Kill { at_arrival: at + 1, sends_before_death: None }], 13);
-            assert_safe(&p, &o, &format!("kill holding 3 shards (after arrival {at})"));
+            let o = run(
+                &p,
+                &[Kill {
+                    at_arrival: at + 1,
+                    sends_before_death: None,
+                }],
+                13,
+            );
+            assert_safe(
+                &p,
+                &o,
+                &format!("kill holding 3 shards (after arrival {at})"),
+            );
         }
     }
 
@@ -2202,7 +2254,14 @@ mod kill_tests {
             .collect();
         for &at in decodes.iter().step_by(2) {
             for n in 0..=7 {
-                let o = run(&p, &[Kill { at_arrival: at, sends_before_death: Some(n) }], 17);
+                let o = run(
+                    &p,
+                    &[Kill {
+                        at_arrival: at,
+                        sends_before_death: Some(n),
+                    }],
+                    17,
+                );
                 assert_safe(&p, &o, &format!("die after {n} sends at arrival {at}"));
             }
         }
@@ -2230,7 +2289,10 @@ mod kill_tests {
             let mut kills = Vec::new();
             let mut at = 5 + seed as usize;
             while at < 3000 {
-                kills.push(Kill { at_arrival: at, sends_before_death: None });
+                kills.push(Kill {
+                    at_arrival: at,
+                    sends_before_death: None,
+                });
                 at += 37 + (seed as usize * 13) % 23;
             }
             let o = run(&p, &kills, seed);
@@ -2261,8 +2323,19 @@ mod kill_tests {
         let mut worst = 0u64;
         let mut checked = 0;
         for &at in points.iter().step_by(stride) {
-            let o = run(&p, &[Kill { at_arrival: at + 1, sends_before_death: None }], 29);
-            assert_safe(&p, &o, &format!("13 stripes, kill holding 3 shards (after arrival {at})"));
+            let o = run(
+                &p,
+                &[Kill {
+                    at_arrival: at + 1,
+                    sends_before_death: None,
+                }],
+                29,
+            );
+            assert_safe(
+                &p,
+                &o,
+                &format!("13 stripes, kill holding 3 shards (after arrival {at})"),
+            );
             let late = o.first_star_us.unwrap().saturating_sub(t_clean);
             worst = worst.max(late);
             assert!(
@@ -2295,13 +2368,21 @@ mod kill_tests {
         let mut runs = 0;
         for &(at, ring, stripe, lap, park) in decodes.iter().step_by(stride) {
             let ids: Vec<PktId> = (0..6u8)
-                .flat_map(|sh| [(ring, stripe, lap, park, sh, false), (ring, stripe, lap, park, sh, true)])
+                .flat_map(|sh| {
+                    [
+                        (ring, stripe, lap, park, sh, false),
+                        (ring, stripe, lap, park, sh, true),
+                    ]
+                })
                 .collect();
             for a in 0..ids.len() {
                 for b in a + 1..ids.len() {
                     let drops: HashSet<PktId> = [ids[a], ids[b]].into_iter().collect();
                     for n in [0, 1] {
-                        let kill = Kill { at_arrival: at, sends_before_death: Some(n) };
+                        let kill = Kill {
+                            at_arrival: at,
+                            sends_before_death: Some(n),
+                        };
                         let o = run_with_drops(&p, &[kill], 31, &drops, at);
                         assert_safe(
                             &p,
@@ -2326,8 +2407,15 @@ mod kill_tests {
         assert!(o.stars.is_empty(), "chunk 5 was lost; there is no answer");
         assert_eq!(o.dropped, 6);
         // 12 waiting chunks x 6 shards x at most 7 short-loop passes each.
-        assert!(o.parked_tx <= 12 * 6 * 7, "{} parked shards: dead program keeps circling Home", o.parked_tx);
-        eprintln!("dead program: {} parked shards, {} Home datagrams", o.parked_tx, o.home_tx);
+        assert!(
+            o.parked_tx <= 12 * 6 * 7,
+            "{} parked shards: dead program keeps circling Home",
+            o.parked_tx
+        );
+        eprintln!(
+            "dead program: {} parked shards, {} Home datagrams",
+            o.parked_tx, o.home_tx
+        );
     }
 
     /// 2+4 RS on Ring 0 survives dropping 4 of 6 shards (entire Eastbound direction + 1 Westbound shard).
@@ -2398,7 +2486,10 @@ mod kill_tests {
             pkt.set_route(&route);
             let done = handle_stripe_shard(&sock, &cfg, &mut rt, &pkt, now, &mut tx_buf);
             if shard_i == 5 {
-                assert!(done, "2+4 RS must reconstruct Ring 0 from just 2 surviving parity shards");
+                assert!(
+                    done,
+                    "2+4 RS must reconstruct Ring 0 from just 2 surviving parity shards"
+                );
             }
         }
         // Verify 6 retransmitted shards (lap 43, k=2, m=4) with both stars intact.
@@ -2506,7 +2597,10 @@ mod kill_tests {
             assert_eq!((pkt.data_shards, pkt.parity_shards), (3, 3));
             count += 1;
         }
-        assert_eq!(count, 6, "3+3 RS must reconstruct and re-emit all 6 shards after full Eastbound loss");
+        assert_eq!(
+            count, 6,
+            "3+3 RS must reconstruct and re-emit all 6 shards after full Eastbound loss"
+        );
     }
 
     /// When Ring 0 Chamber B dies, Chamber A statelessly clones Chamber B round the short fiber loop
@@ -2516,17 +2610,103 @@ mod kill_tests {
         let mut rt = AluRuntime::with_epoch(11);
         let t0 = Instant::now();
         // Both chambers alive initially: no replenishment.
-        assert_eq!(rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, 0, t0, true), None);
-        assert_eq!(rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, CHAMBER_BIT, t0, true), None);
+        assert_eq!(
+            rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, 0, t0, true),
+            None
+        );
+        assert_eq!(
+            rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, CHAMBER_BIT, t0, true),
+            None
+        );
         assert_eq!(rt.ring0_chambers_alive(t0), 2);
 
         // Chamber B disappears for 5s while Chamber A keeps orbiting -> triggers replenish of Chamber 1!
         let t5 = t0 + Duration::from_secs(5);
-        assert_eq!(rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, 0, t5, true), Some(1));
+        assert_eq!(
+            rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, 0, t5, true),
+            Some(1)
+        );
         assert_eq!(rt.ring0_chambers_alive(t5), 1);
 
         // Cooldown prevents double-spawning on the very next lap (350ms later).
         let t5_35 = t5 + Duration::from_millis(350);
-        assert_eq!(rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, 0, t5_35, true), None);
+        assert_eq!(
+            rt.note_chamber_and_maybe_replenish(RING_HEARTBEAT, 0, t5_35, true),
+            None
+        );
+    }
+
+    /// A full 140x140 ASCII grid (19,600 u8 bytes) packs into <= 15 stripes and survives SIGKILL
+    /// through the planetary simulator with zero RAM persistence.
+    #[test]
+    fn packed_u8_140x140_grid_runs_under_15_stripes_with_kills() {
+        let src = r#"
+            @reg reg phase: u8 = 0
+            @reg reg hashes: u32 = 0
+            @ocean ring grid: [u8; 19600]
+
+            pass COUNT_HASHES when @reg.phase == 0 {
+                let i = 0;
+                let c = 0;
+                while i < pkt.len {
+                    if pkt[i] == 35 {
+                        c += 1;
+                    }
+                    i += 1;
+                }
+                @reg.hashes += c;
+                if pkt.is_last {
+                    @reg.phase = 255;
+                    commit_star(9, @reg.hashes);
+                }
+            }
+        "#;
+        let (img, rep) = compile_source(src).unwrap();
+        let enc = orbit_vm::ElemEncoding::from_scalar(rep.primary_elem_type());
+        assert_eq!(enc, orbit_vm::ElemEncoding::U8);
+
+        let cap = orbit_vm::max_elems_per_stripe(img.code.len(), enc);
+        let grid: Vec<i64> = (0..19_600usize)
+            .map(|idx| {
+                if idx % 7 == 0 {
+                    b'#' as i64
+                } else {
+                    b'.' as i64
+                }
+            })
+            .collect();
+        let expected_hashes = grid.iter().filter(|&&b| b == b'#' as i64).count() as i64;
+        let chunks: Vec<Vec<i64>> = grid.chunks(cap).map(|c| c.to_vec()).collect();
+        assert!(
+            chunks.len() <= 15,
+            "140x140 u8 grid should fit in <= 15 stripes, got {}",
+            chunks.len()
+        );
+
+        let mut sim = Sim::new(4242);
+        sim.ignite();
+        for (i, c) in chunks.iter().enumerate() {
+            let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
+            let used = orbit_vm::pack_workspace_stripe_typed(
+                &mut stripe,
+                i as u16,
+                chunks.len() as u16,
+                &img.init_regs,
+                &img.code,
+                c,
+                None,
+                0xA0C2,
+                enc,
+            );
+            sim.inject(WS_RING, i as u32, &stripe, used);
+            sim.now_us += 25_000;
+        }
+        // Kill the ALU mid-sweep!
+        let kills = [Kill {
+            at_arrival: 30,
+            sends_before_death: Some(2),
+        }];
+        sim.run_until(sim.now_us + 8 * LAP_US, &kills);
+        assert_eq!(sim.out.stars, HashSet::from([(9u8, expected_hashes)]));
     }
 }

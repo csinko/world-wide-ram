@@ -500,7 +500,9 @@ fn handle_proxy_conn(mut stream: TcpStream, upstream_base: &str, auth_hdr: &str)
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
     if !matches!(method, "GET" | "HEAD") || !path.starts_with('/') || path.contains("..") {
-        let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
         return;
     }
 
@@ -513,7 +515,9 @@ fn handle_proxy_conn(mut stream: TcpStream, upstream_base: &str, auth_hdr: &str)
         cmd.args(["-w", "\n%{http_code}", &url]);
     }
     let Ok(out) = cmd.output() else {
-        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
         return;
     };
 
@@ -521,14 +525,17 @@ fn handle_proxy_conn(mut stream: TcpStream, upstream_base: &str, auth_hdr: &str)
         let code_str = std::str::from_utf8(&out.stdout).unwrap_or("502").trim();
         let code: u16 = code_str.parse().unwrap_or(502);
         let reason = http_reason(code);
-        let resp = format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let resp =
+            format!("HTTP/1.1 {code} {reason}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         let _ = stream.write_all(resp.as_bytes());
         return;
     }
 
     let buf = out.stdout;
     if buf.len() < 4 {
-        let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let _ = stream.write_all(
+            b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
         return;
     }
     let sep = buf.len() - 4;
@@ -536,7 +543,11 @@ fn handle_proxy_conn(mut stream: TcpStream, upstream_base: &str, auth_hdr: &str)
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(502);
-    let body = if buf[sep] == b'\n' { &buf[..sep] } else { &[][..] };
+    let body = if buf[sep] == b'\n' {
+        &buf[..sep]
+    } else {
+        &[][..]
+    };
     let reason = http_reason(code);
     let hdr = format!(
         "HTTP/1.1 {code} {reason}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -705,24 +716,36 @@ mod tests {
                     if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
                         break;
                     }
-                    if line.to_ascii_lowercase().starts_with("authorization: bearer secret-tok") {
+                    if line
+                        .to_ascii_lowercase()
+                        .starts_with("authorization: bearer secret-tok")
+                    {
                         got_auth = true;
                     }
                 }
                 if !got_auth {
-                    let _ = s.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(
+                        b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                 } else if req_line.contains("/nix-cache-info") {
                     let body = b"StoreDir: /nix/store\n";
-                    let hdr = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
                     let _ = s.write_all(hdr.as_bytes());
                     let _ = s.write_all(body);
                 } else {
-                    let _ = s.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    let _ = s.write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
                 }
             }
         });
 
-        let proxy = GcsAuthProxy::start(&format!("http://127.0.0.1:{up_port}"), "secret-tok".into()).unwrap();
+        let proxy =
+            GcsAuthProxy::start(&format!("http://127.0.0.1:{up_port}"), "secret-tok".into())
+                .unwrap();
         let ok_out = Command::new("curl")
             .args(["-fsS", &format!("{}/nix-cache-info", proxy.local_url)])
             .output()
@@ -731,7 +754,14 @@ mod tests {
         assert_eq!(ok_out.stdout, b"StoreDir: /nix/store\n");
 
         let miss_out = Command::new("curl")
-            .args(["-s", "-o", "/dev/null", "-w", "%{http_code}", &format!("{}/missing.narinfo", proxy.local_url)])
+            .args([
+                "-s",
+                "-o",
+                "/dev/null",
+                "-w",
+                "%{http_code}",
+                &format!("{}/missing.narinfo", proxy.local_url),
+            ])
             .output()
             .unwrap();
         assert_eq!(miss_out.stdout, b"404");

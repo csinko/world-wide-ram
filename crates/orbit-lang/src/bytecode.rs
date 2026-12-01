@@ -42,6 +42,16 @@ pub enum Op {
     BitXor = 37,
     Shl = 38,
     Shr = 39,
+    PushZero = 40,    // 0 bytes (pushes 0)
+    PushOne = 41,     // 0 bytes (pushes 1)
+    PushI8 = 42,      // +1 byte (i8)
+    PushI16 = 43,     // +2 bytes (i16 BE)
+    PushI32 = 44,     // +4 bytes (i32 BE)
+    IncLocal = 45,    // +1 byte (slot): locals[slot] += 1
+    UShr = 46,        // logical (unsigned) right shift
+    PktTotal = 47,    // pushes total_chunks
+    LoadRegIdx = 48,  // +4 bytes (base_off, elem_sz, len, signed)
+    StoreRegIdx = 49, // +3 bytes (base_off, elem_sz, len)
 }
 
 /// Compiled `.orbc` image: initial 16-byte `@reg` header followed by bytecode.
