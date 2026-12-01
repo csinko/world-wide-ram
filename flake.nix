@@ -11,7 +11,7 @@
       mkOrbitPkgs = pkgs: rec {
         orbit = pkgs.rustPlatform.buildRustPackage {
           pname = "orbit";
-          version = "0.1.6";
+          version = "0.2.0";
           src = ./.;
           cargoLock.lockFile = ./Cargo.lock;
           nativeCheckInputs = [ pkgs.curl ];
@@ -20,7 +20,7 @@
         # Strictly ZERO HTML/RFC/man files in Iowa's /nix/store closure!
         mission-control = pkgs.stdenvNoCC.mkDerivation {
           pname = "orbit-mission-control";
-          version = "0.1.6";
+          version = "0.2.0";
           src = ./mission-control;
           installPhase = ''
             mkdir -p $out/share/mission-control $out/bin

@@ -208,6 +208,23 @@ pub fn reconstruct_stripe(
 mod tests {
     use super::*;
 
+    /// The two parity rows of the 4+2 encoding matrix, as quoted in the media fact sheet: encoding a unit
+    /// byte in data shard `c` yields column `c` of each parity row.
+    #[test]
+    fn parity_rows_4_plus_2() {
+        let mut rows = [[0u8; 4]; 2];
+        for c in 0..4 {
+            let mut d = [[0u8; 1]; 4];
+            d[c][0] = 1;
+            let (mut p0, mut p1) = ([0u8; 1], [0u8; 1]);
+            let data: [&[u8]; 4] = [&d[0], &d[1], &d[2], &d[3]];
+            encode_stripe(&data, &mut [&mut p0[..], &mut p1[..]]).unwrap();
+            rows[0][c] = p0[0];
+            rows[1][c] = p1[0];
+        }
+        assert_eq!(rows, [[0x47, 0xa7, 0x7a, 0xba], [0xa7, 0x47, 0xba, 0x7a]]);
+    }
+
     #[test]
     fn heals_any_two_dropped_shards_out_of_six() {
         let d0 = *b"HELLO_ATLANTIC!!";

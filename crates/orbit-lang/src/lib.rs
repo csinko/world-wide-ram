@@ -18,7 +18,7 @@ pub mod parser;
 pub use bytecode::{Op, ProgramImage};
 pub use checker::{CheckError, MemoryReport};
 
-/// Lex, parse, physics-check, and compile `.orb` source into a single-packet `.orbc` image.
+/// Lex, parse, physics-check, and compile `.orb` source into a one-page `.orbc` image.
 pub fn compile_source(src: &str) -> Result<(ProgramImage, MemoryReport), Vec<CheckError>> {
     let tokens = lexer::tokenize(src).map_err(|e| vec![e])?;
     let program = parser::parse(&tokens).map_err(|e| vec![e])?;

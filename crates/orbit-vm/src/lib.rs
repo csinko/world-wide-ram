@@ -1,7 +1,7 @@
 //! Stateless stack-machine executor for ORBIT `.orbc` bytecode.
 //!
 //! `execute_chunk` allocates zero heap memory (`Vec`/`Box` are never used)
-//! and operates solely on a fixed stack frame, a single packet's elements,
+//! and operates solely on a fixed stack frame, a single stripe's elements,
 //! and the 16-byte `@reg` register header carried inside the stripe.
 
 use orbit_lang::Op;
@@ -21,11 +21,51 @@ pub const MAX_STEPS: usize = 100_000;
 ///  8..10   flags            (u16 BE: bit0 = active, bit1 = star_pending)
 ///  10      pending_star_day (u8)
 ///  11..19  pending_star_val (i64 BE)
-///  19..35  @reg registers   (16 bytes inline)
-///  35..    compiled .orbc bytecode (code_len bytes)
+///  19..35  @reg registers   (16 bytes inline: this chunk's output from its last pass)
+///  35..39  sweep            (u32 BE: how many times this chunk has executed)
+///  39..43  prog             (u32 BE: random id of this injected program instance)
+///  43..    compiled .orbc bytecode (code_len bytes)
 ///  ..end   elem_count x i64 BE payload elements
 /// ```
-pub const WORKSPACE_HDR_LEN: usize = 35;
+///
+/// `sweep` makes the register chain exactly-once across SIGKILLs: execution step
+/// `t = sweep * total_chunks + chunk_idx` may only run with the registers produced by step `t - 1`
+/// (see [`WorkspaceTag`]). The ALU never guesses an input from a stale header.
+pub const WORKSPACE_HDR_LEN: usize = 43;
+
+/// Position of one workspace chunk in the program's register chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WorkspaceTag {
+    pub chunk_idx: u16,
+    pub total_chunks: u16,
+    pub sweep: u32,
+    pub prog: u32,
+}
+
+impl WorkspaceTag {
+    pub fn read(stripe_buf: &[u8]) -> Option<Self> {
+        if stripe_buf.len() < WORKSPACE_HDR_LEN {
+            return None;
+        }
+        Some(Self {
+            chunk_idx: u16::from_be_bytes([stripe_buf[0], stripe_buf[1]]),
+            total_chunks: u16::from_be_bytes([stripe_buf[2], stripe_buf[3]]),
+            sweep: u32::from_be_bytes(stripe_buf[35..39].try_into().unwrap()),
+            prog: u32::from_be_bytes(stripe_buf[39..43].try_into().unwrap()),
+        })
+    }
+
+    /// Global step index of this chunk's next execution.
+    pub fn due_step(&self) -> u64 {
+        self.sweep as u64 * self.total_chunks.max(1) as u64 + self.chunk_idx as u64
+    }
+
+    /// The step that the registers in this chunk's header feed (`None` if it never ran: the header
+    /// then still holds the program's initial registers).
+    pub fn header_feeds(&self) -> Option<u64> {
+        (self.sweep > 0).then(|| self.due_step() - self.total_chunks.max(1) as u64 + 1)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExecOutcome {
@@ -334,6 +374,7 @@ pub fn pack_workspace_stripe(
     code: &[u8],
     elems: &[i64],
     pending_star: Option<(u8, i64)>,
+    prog: u32,
 ) -> usize {
     out[0..2].copy_from_slice(&chunk_idx.to_be_bytes());
     out[2..4].copy_from_slice(&total_chunks.to_be_bytes());
@@ -348,9 +389,11 @@ pub fn pack_workspace_stripe(
     out[10] = star_day;
     out[11..19].copy_from_slice(&star_val.to_be_bytes());
     out[19..35].copy_from_slice(regs);
-    out[35..35 + code.len()].copy_from_slice(code);
+    out[35..39].copy_from_slice(&0u32.to_be_bytes());
+    out[39..43].copy_from_slice(&prog.to_be_bytes());
+    out[WORKSPACE_HDR_LEN..WORKSPACE_HDR_LEN + code.len()].copy_from_slice(code);
 
-    let mut off = 35 + code.len();
+    let mut off = WORKSPACE_HDR_LEN + code.len();
     for &elem in elems {
         out[off..off + 8].copy_from_slice(&elem.to_be_bytes());
         off += 8;
@@ -361,7 +404,9 @@ pub fn pack_workspace_stripe(
 /// Unpack a workspace stripe on the stack, execute one pass, and write mutations back in place.
 ///
 /// When `carry_regs` is `Some`, the incoming `@reg` state from the preceding chunk in a
-/// multi-chunk sweep overrides the stripe's inline copy prior to execution.
+/// multi-chunk sweep overrides the stripe's inline copy prior to execution. The caller must pass the
+/// registers produced by step `due_step() - 1` (or `None` only for a single-chunk program or for chunk 0
+/// on sweep 0). Each execution increments the chunk's `sweep`.
 pub fn execute_workspace_stripe(
     stripe_buf: &mut [u8],
     carry_regs: Option<&[u8; 16]>,
@@ -405,6 +450,8 @@ pub fn execute_workspace_stripe(
     );
 
     stripe_buf[19..35].copy_from_slice(&regs);
+    let sweep = u32::from_be_bytes(stripe_buf[35..39].try_into().unwrap()).wrapping_add(1);
+    stripe_buf[35..39].copy_from_slice(&sweep.to_be_bytes());
     if let Some((day, val)) = outcome.committed_star {
         stripe_buf[8..10].copy_from_slice(&3u16.to_be_bytes());
         stripe_buf[10] = day;
@@ -483,12 +530,28 @@ mod tests {
             &img.code,
             &[9, -4, 42, 7],
             None,
+            7,
         );
 
         let step = execute_workspace_stripe(&mut stripe, None).unwrap();
         assert_eq!(step.outcome.committed_star, Some((2, 42)));
         assert_eq!(stripe[10], 2);
         assert_eq!(i64::from_be_bytes(stripe[11..19].try_into().unwrap()), 42);
+        let tag = WorkspaceTag::read(&stripe).unwrap();
+        assert_eq!((tag.sweep, tag.prog), (1, 7));
+    }
+
+    #[test]
+    fn workspace_tag_step_arithmetic() {
+        let t = |chunk_idx, sweep| WorkspaceTag { chunk_idx, total_chunks: 3, sweep, prog: 1 };
+        assert_eq!(t(0, 0).due_step(), 0);
+        assert_eq!(t(0, 0).header_feeds(), None);
+        assert_eq!(t(2, 0).due_step(), 2);
+        // Chunk 2 ran once (step 2): its header feeds step 3 = chunk 0 on sweep 1.
+        assert_eq!(t(2, 1).header_feeds(), Some(3));
+        assert_eq!(t(0, 1).due_step(), 3);
+        // Chunk 0 ran once (step 0): its header feeds step 1, not chunk 0's own next pass.
+        assert_eq!(t(0, 1).header_feeds(), Some(1));
     }
 
     #[test]

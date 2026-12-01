@@ -7,7 +7,7 @@
 //! 2-second rollback watchdog) and signed mid-flight route splicing.
 
 use orbit_proto::{
-    ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind, RouteHop,
+    trace, ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind, RouteHop,
     MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_NIX_SWITCH,
 };
 use std::env;
@@ -221,11 +221,13 @@ fn main() {
 
         if let Some(ab) = st.active_abort {
             if pkt.ring_id == ab.target_ring_id {
+                trace_rx(&sock, &cfg, &pkt, "abort", None, 0);
                 continue;
             }
         }
 
         if pkt.kind != PacketKind::OtaWave && st.should_simulate_drop(cfg.sim_loss_bps) {
+            trace_rx(&sock, &cfg, &pkt, "drop", None, 0);
             emit_telemetry(
                 &sock,
                 cfg.tel_addr,
@@ -436,11 +438,20 @@ fn forward_packet(
         let payload_copy = tx_buf[..len].to_vec();
         let sock_clone = sock.try_clone().expect("clone reflector UDP socket");
         let delay = st.sim_leg_delay(cfg, pkt.route_dir);
+        trace_rx(
+            sock,
+            cfg,
+            pkt,
+            "fwd",
+            Some(next_hop.region_id),
+            delay.as_micros() as u64,
+        );
         std::thread::spawn(move || {
             std::thread::sleep(delay);
             let _ = sock_clone.send_to(&payload_copy, dst);
         });
     } else {
+        trace_rx(sock, cfg, pkt, "fwd", Some(next_hop.region_id), 0);
         let _ = sock.send_to(&tx_buf[..len], dst);
     }
 
@@ -463,6 +474,39 @@ fn forward_packet(
             ),
         );
     }
+}
+
+/// Opt-in (`ORBIT_TRACE`) per-packet arrival record: what arrived here and what happened to it.
+fn trace_rx(
+    sock: &UdpSocket,
+    cfg: &ReflectorConfig,
+    pkt: &OrbitPacket,
+    fate: &str,
+    to: Option<u8>,
+    delay_us: u64,
+) {
+    if !trace::enabled() {
+        return;
+    }
+    let to = to.map_or_else(|| "null".to_string(), |r| r.to_string());
+    trace::emit(
+        sock,
+        &format!(
+            r#"{{"tr":"rx","node":{},"ring":{},"stripe":{},"shard":{},"lap":{},"park":{},"kind":{},"dir":{},"echo":{},"ep":{},"fate":"{fate}","to":{to},"delay_us":{delay_us},"plen":{},"t":{}}}"#,
+            cfg.region_id,
+            pkt.ring_id,
+            pkt.stripe_id,
+            pkt.shard_idx,
+            pkt.lap,
+            pkt.park,
+            pkt.kind as u8,
+            pkt.route_dir,
+            pkt.echo,
+            pkt.epoch,
+            pkt.payload_len,
+            trace::now_us()
+        ),
+    );
 }
 
 fn emit_telemetry(sock: &UdpSocket, tel_addr: Option<SocketAddrV4>, json: &str) {

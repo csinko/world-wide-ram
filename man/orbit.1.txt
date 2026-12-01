@@ -25,8 +25,8 @@ COMMANDS
               tier allocation report.
 
        compile file.orb [-o out.orbc]
-              Compile a checked .orb source file into a compact single-
-              packet bytecode image.
+              Compile a checked .orb source file into a compact bytecode
+              image that rides in every 2,048-byte page.
 
        run file.orb --input file.txt [--format ints|ascii]
               Execute a compiled .orb program locally through the exact

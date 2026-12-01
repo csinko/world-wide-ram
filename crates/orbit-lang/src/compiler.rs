@@ -239,7 +239,7 @@ pub fn compile(program: &Program, report: &MemoryReport) -> Result<ProgramImage,
             "E090",
             0,
             format!(
-                "compiled bytecode ({} bytes) exceeds single-packet limit ({} bytes)",
+                "compiled bytecode ({} bytes) exceeds the per-page limit ({} bytes)",
                 em.code.len(),
                 MAX_BYTECODE_LEN
             ),

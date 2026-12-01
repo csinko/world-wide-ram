@@ -5,13 +5,13 @@
 
 use orbit_lang::compile_source;
 use orbit_proto::{
-    encode_stripe, parse_hex_sha256, parse_nix_store_path, ControlAction, ControlPayload,
+    encode_stripe, parse_hex_sha256, parse_nix_store_path, trace, ControlAction, ControlPayload,
     GuestbookEntry, GuestbookStripe, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload,
-    PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC,
-    DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN,
-    DEFAULT_TOTAL_SHARDS, MAX_HOPS, OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR,
-    OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT,
-    RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
+    PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC, CHAMBER_BIT,
+    DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, MAX_RS_DATA_SHARDS, MAX_RS_PARITY_SHARDS,
+    MAX_RS_SHARD_LEN, OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER,
+    OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE,
+    WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::{execute_chunk, pack_workspace_stripe, WORKSPACE_HDR_LEN};
 use std::collections::HashMap;
@@ -95,7 +95,7 @@ fn cmd_check(args: &[String]) {
                 rep.ocean_bytes,
                 MemoryTier::Ocean.max_bytes()
             );
-            println!("  bytecode    {:>6} /     960 B (1 packet)", img.code.len());
+            println!("  bytecode    {:>6} /     960 B (1 page)", img.code.len());
             println!("  stateless   verified (kill -9 safe)");
         }
         Err(errs) => {
@@ -205,8 +205,9 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
     let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
     let hb_len = hb.encode(&mut stripe);
 
-    // Launch two staggered heartbeat chambers (150 ms apart) so a `kill -9` landing
-    // on one chamber's arrival millisecond never interrupts the 25-day loop.
+    // Launch two staggered heartbeat chambers (150 ms apart) using 2+4 Reed-Solomon:
+    // survives losing 4 of 6 shards per lap (an entire hemisphere blackout + 1 extra shard)
+    // and auto-replenishes if either chamber ever dies.
     let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind injector UDP socket");
     launch_rs_stripe(
         &sock,
@@ -217,6 +218,8 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
         0,
         &stripe,
         hb_len,
+        2,
+        4,
         now,
     );
     std::thread::sleep(Duration::from_millis(150));
@@ -226,14 +229,16 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
         entry,
         RING_HEARTBEAT,
         MemoryTier::Ocean,
-        1,
+        CHAMBER_BIT,
         &stripe,
         hb_len,
+        2,
+        4,
         now_ms(),
     );
 
     println!(
-        "ignited dual-chamber planetary heartbeat (Ring 0) across {} hops (4+2 Reed-Solomon)",
+        "ignited dual-chamber planetary heartbeat (Ring 0) across {} hops (2+4 Reed-Solomon)",
         route.len()
     );
 }
@@ -317,6 +322,8 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                     stripe_id,
                     &stripe,
                     used_len,
+                    3,
+                    3,
                     now_ms(),
                 );
                 if chamber == 0 {
@@ -344,6 +351,8 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 chamber_bit,
                 &gb_stripe,
                 gb_len,
+                3,
+                3,
                 now_ms(),
             );
         }
@@ -411,9 +420,15 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
 
     let total_chunks = chunks.len() as u16;
     let now = now_ms();
+    // Program instance id: the ALU only chains registers between chunks of the same instance.
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let prog = (((nanos ^ (nanos >> 32)) as u32) ^ process::id().rotate_left(16)).max(1);
     for (idx, chunk) in chunks.iter().enumerate() {
         let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
-        pack_workspace_stripe(
+        let used_len = pack_workspace_stripe(
             &mut stripe,
             idx as u16,
             total_chunks,
@@ -421,7 +436,21 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
             &img.code,
             chunk,
             None,
+            prog,
         );
+        if trace::enabled() {
+            let elems: Vec<String> = chunk.iter().map(|v| v.to_string()).collect();
+            let regs: String = img.init_regs.iter().map(|b| format!("{b:02x}")).collect();
+            trace::emit(
+                &sock,
+                &format!(
+                    r#"{{"tr":"inject","ring":{ring_id},"stripe":{idx},"chunk":{idx},"total_chunks":{total_chunks},"code_len":{},"regs":"{regs}","elems":[{}],"t":{}}}"#,
+                    img.code.len(),
+                    elems.join(","),
+                    trace::now_us()
+                ),
+            );
+        }
         launch_rs_stripe(
             &sock,
             &route,
@@ -430,7 +459,9 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
             MemoryTier::Ocean,
             idx as u32,
             &stripe,
-            DEFAULT_STRIPE_LEN,
+            used_len,
+            3,
+            3,
             now,
         );
         std::thread::sleep(Duration::from_millis(25));
@@ -779,28 +810,42 @@ fn launch_rs_stripe(
     stripe_id: u32,
     stripe_buf: &[u8; DEFAULT_STRIPE_LEN],
     used_len: usize,
+    k: usize,
+    m: usize,
     now: u64,
 ) {
-    let shard_len = used_len
-        .div_ceil(DEFAULT_DATA_SHARDS)
-        .clamp(1, DEFAULT_SHARD_LEN);
-    let mut p0 = [0u8; DEFAULT_SHARD_LEN];
-    let mut p1 = [0u8; DEFAULT_SHARD_LEN];
-    let d_slices: [&[u8]; 4] = [
-        &stripe_buf[0..shard_len],
-        &stripe_buf[shard_len..2 * shard_len],
-        &stripe_buf[2 * shard_len..3 * shard_len],
-        &stripe_buf[3 * shard_len..4 * shard_len],
+    let k = k.clamp(1, MAX_RS_DATA_SHARDS);
+    let m = m.min(MAX_RS_PARITY_SHARDS).min(DEFAULT_TOTAL_SHARDS - k);
+    let total = k + m;
+    let shard_len = used_len.div_ceil(k).clamp(1, MAX_RS_SHARD_LEN);
+
+    let mut padded = [0u8; MAX_RS_SHARD_LEN * MAX_RS_DATA_SHARDS];
+    padded[..DEFAULT_STRIPE_LEN].copy_from_slice(stripe_buf);
+
+    let mut p = [[0u8; MAX_RS_SHARD_LEN]; MAX_RS_PARITY_SHARDS];
+    let d_slices: [&[u8]; MAX_RS_DATA_SHARDS] = [
+        &padded[0..shard_len],
+        &padded[shard_len..2 * shard_len],
+        &padded[2 * shard_len..3 * shard_len],
+        &padded[3 * shard_len..4 * shard_len],
     ];
-    let mut p_slices: [&mut [u8]; 2] = [&mut p0[..shard_len], &mut p1[..shard_len]];
-    encode_stripe(&d_slices, &mut p_slices).expect("RS encode failed");
+    let [p0, p1, p2, p3] = &mut p;
+    let mut p_slices: [&mut [u8]; MAX_RS_PARITY_SHARDS] = [
+        &mut p0[..shard_len],
+        &mut p1[..shard_len],
+        &mut p2[..shard_len],
+        &mut p3[..shard_len],
+    ];
+    if m > 0 {
+        encode_stripe(&d_slices[..k], &mut p_slices[..m]).expect("RS encode failed");
+    }
 
     let mut tx_buf = [0u8; 2048];
-    for shard_i in 0..DEFAULT_TOTAL_SHARDS {
+    for shard_i in 0..total {
         let mut pkt = OrbitPacket {
             ring_id,
             tier,
-            kind: if shard_i < DEFAULT_DATA_SHARDS {
+            kind: if shard_i < k {
                 if ring_id == RING_HEARTBEAT {
                     PacketKind::Heartbeat
                 } else {
@@ -811,19 +856,17 @@ fn launch_rs_stripe(
             },
             stripe_id,
             shard_idx: shard_i as u8,
-            data_shards: DEFAULT_DATA_SHARDS as u8,
-            parity_shards: DEFAULT_PARITY_SHARDS as u8,
+            data_shards: k as u8,
+            parity_shards: m as u8,
             lap_start_ms: now,
             payload_len: shard_len as u16,
             ..OrbitPacket::default()
         };
 
-        let src = if shard_i < DEFAULT_DATA_SHARDS {
+        let src = if shard_i < k {
             d_slices[shard_i]
-        } else if shard_i == DEFAULT_DATA_SHARDS {
-            &p0[..shard_len]
         } else {
-            &p1[..shard_len]
+            &p[shard_i - k][..shard_len]
         };
         pkt.payload[..shard_len].copy_from_slice(src);
         pkt.set_route(route);
@@ -842,6 +885,24 @@ fn launch_rs_stripe(
             }
 
             if let Some(next_hop) = pkt.advance_hop() {
+                if trace::enabled() {
+                    trace::emit(
+                        sock,
+                        &format!(
+                            r#"{{"tr":"tx","node":0,"src":"cli","ring":{},"stripe":{},"shard":{},"lap":{},"kind":{},"dir":{},"echo":false,"ep":{},"to":{},"plen":{},"t":{}}}"#,
+                            pkt.ring_id,
+                            pkt.stripe_id,
+                            pkt.shard_idx,
+                            pkt.lap,
+                            pkt.kind as u8,
+                            pkt.route_dir,
+                            pkt.epoch,
+                            next_hop.region_id,
+                            pkt.payload_len,
+                            trace::now_us()
+                        ),
+                    );
+                }
                 if let Some(len) = pkt.encode(&mut tx_buf) {
                     let dst = SocketAddrV4::new(Ipv4Addr::from(next_hop.ipv4), next_hop.port);
                     let _ = sock.send_to(&tx_buf[..len], dst);

@@ -11,6 +11,8 @@ pub mod crypto;
 pub mod ota;
 pub mod packet;
 pub mod rs;
+#[cfg(feature = "std")]
+pub mod trace;
 pub mod web;
 
 pub use crypto::{hmac_sha256, sha256, verify_hmac_sha256};
@@ -20,10 +22,11 @@ pub use ota::{
 };
 pub use packet::{
     ControlAction, ControlPayload, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload,
-    PacketKind, RegFile, RouteHop, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS, DEFAULT_SHARD_LEN,
-    DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, HEADER_SIZE, MAX_HOPS, MAX_PAYLOAD,
-    OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH,
-    RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE,
+    PacketKind, RegFile, RouteHop, CHAMBER_BIT, DEFAULT_DATA_SHARDS, DEFAULT_PARITY_SHARDS,
+    DEFAULT_SHARD_LEN, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, HEADER_SIZE, MAX_HOPS,
+    MAX_PAYLOAD, MAX_RS_DATA_SHARDS, MAX_RS_PARITY_SHARDS, MAX_RS_SHARD_LEN, OTA_FLAG_EXEC_ALU,
+    OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH, PKT_FLAG_ECHO,
+    PKT_PARK_MAX, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE,
 };
 pub use rs::{encode_stripe, reconstruct_stripe, RsError, MAX_SHARDS};
 pub use web::{

@@ -77,6 +77,7 @@ in pkgs.testers.runNixOSTest {
     for m in [iowa, frankfurt, tokyo, sydney]:
         m.wait_for_unit("multi-user.target")
 
+    iowa.wait_for_unit("orbit-alu.socket")
     iowa.wait_for_unit("orbit-alu.service")
     iowa.wait_for_unit("orbit-mission-control.service")
     frankfurt.wait_for_unit("orbit-reflector.service")
@@ -133,5 +134,7 @@ in pkgs.testers.runNixOSTest {
     assert st_after["alive"], f"Ring 0 died on SIGKILL: {st_after}"
     assert st_after["lap"] > lap_before, f"lap did not advance after SIGKILL: {st_after}"
     assert any("orbit-alu online" in l["text"] for l in st_after["recentLogs"]), f"no respawn log: {st_after}"
+    metrics = iowa.succeed("curl -fsS http://127.0.0.1:8080/metrics")
+    assert "orbit_ring0_chambers_alive 2" in metrics, f"expected 2 Ring 0 chambers alive:\n{metrics}"
   '';
 }

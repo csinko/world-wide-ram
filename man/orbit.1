@@ -28,7 +28,7 @@ without emitting bytecode. Prints the per-tier allocation report.
 .B compile \fIfile.orb\fR \fR[\fB\-o\fR \fIout.orbc\fR]
 Compile a checked
 .I .orb
-source file into a compact single-packet bytecode image.
+source file into a compact bytecode image that rides in every 2,048-byte page.
 .TP
 .B run \fIfile.orb\fR \fB\-\-input\fR \fIfile.txt\fR \fR[\fB\-\-format\fR \fIints|ascii\fR]
 Execute a compiled

@@ -24,7 +24,7 @@ in {
     };
     maxClients = lib.mkOption {
       type = lib.types.int;
-      default = 20000;
+      default = 1000;
     };
   };
 
@@ -41,9 +41,22 @@ in {
       options = [ "nofail" ];
     };
 
+    # Systemd holds UDP :9000 permanently and hands fd 3 (`LISTEN_FDS=1`) to orbit-alu,
+    # so datagrams arriving during SIGKILL or NixOS OTA restarts wait in the 4 MB kernel queue.
+    systemd.sockets.orbit-alu = {
+      description = "ORBIT Stateless Planetary ALU UDP :9000 Socket (zero-drop restart handoff)";
+      wantedBy = [ "sockets.target" ];
+      socketConfig = {
+        ListenDatagram = "0.0.0.0:9000";
+        ReceiveBuffer = "4M";
+        SendBuffer = "4M";
+      };
+    };
+
     systemd.services.orbit-alu = {
       description = "ORBIT Stateless Planetary ALU (Iowa / us-central1)";
-      after = [ "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
+      requires = [ "orbit-alu.socket" ];
+      after = [ "orbit-alu.socket" "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
       wants = [ "network-online.target" ] ++ lib.optional cfg.secretFromGceMetadata "orbit-fetch-secret.service";
       wantedBy = [ "multi-user.target" ];
       path = [ pkgs.nix pkgs.curl pkgs.systemd pkgs.coreutils ];

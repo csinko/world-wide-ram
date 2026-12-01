@@ -3,10 +3,16 @@
 //! Spawns `orbit-alu`, sends `SIGKILL` every `N` seconds, and immediately
 //! respawns a fresh process. Any hidden local memory would corrupt the live
 //! puzzle; surviving proves all state lives strictly in transit.
+//!
+//! Home's UDP socket is bound here once and handed to every ALU as its stdin
+//! (`--socket-from-stdin`, the inetd / systemd `StandardInput=socket` convention), so
+//! packets that arrive during the respawn wait in the kernel queue instead of being
+//! dropped at a closed port. The assassin never reads from it. `--no-socket-handoff`
+//! restores the old behavior (each ALU binds its own socket).
 
 use std::env;
 use std::net::{SocketAddrV4, UdpSocket};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -37,6 +43,8 @@ fn main() {
         .or_else(|| env::var("ORBIT_TELEMETRY").ok())
         .unwrap_or_else(|| "127.0.0.1:9900".to_string());
 
+    let handoff = !args.iter().any(|a| a == "--no-socket-handoff");
+    let home = handoff.then(|| UdpSocket::bind(&bind).expect("failed to bind Home UDP socket"));
     let sock = UdpSocket::bind("127.0.0.1:0").expect("failed to bind telemetry socket");
     let tel_addr: Option<SocketAddrV4> = tel.parse().ok();
 
@@ -44,10 +52,13 @@ fn main() {
 
     let mut kills: u64 = 0;
     loop {
-        let mut child = Command::new(&alu_bin)
-            .args(["--bind", &bind, "--telemetry", &tel])
-            .spawn()
-            .expect("failed to spawn orbit-alu");
+        let mut cmd = Command::new(&alu_bin);
+        cmd.args(["--bind", &bind, "--telemetry", &tel]);
+        if let Some(ref home) = home {
+            let fd = std::os::fd::OwnedFd::from(home.try_clone().expect("dup Home socket"));
+            cmd.arg("--socket-from-stdin").stdin(Stdio::from(fd));
+        }
+        let mut child = cmd.spawn().expect("failed to spawn orbit-alu");
         let pid = child.id();
 
         thread::sleep(Duration::from_secs(interval_secs));

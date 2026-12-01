@@ -7,8 +7,11 @@
         World Wide RAM stores all program memory in transit as 4+2
         Reed-Solomon UDP shards circulating across transoceanic fiber
         links (Iowa -> Frankfurt -> Tokyo -> Sydney -> Iowa). The local
-        ALU holds zero persistent memory and survives SIGKILL at any
-        instant. If circulation stops, all stored state is lost.
+        ALU holds zero persistent memory. Tested on the simulator with a
+        SIGKILL every second: a kill costs about a lap and changed no
+        answer in 672 runs; a stripe can still be lost to packet loss
+        alone (RFC-0001 section 1.1). Not yet deployed. If circulation
+        stops, all stored state is lost.
 
     SPECIFICATION
         docs/RFC-0001.txt   Wire format, GF(2^8) striping, control plane
@@ -17,19 +20,21 @@
 ## Topology
 
 ```text
-                    L3 MAIN RAM (@ocean, ~2 MB @ ~350 ms RTT)
+     L3 MAIN RAM (@ocean, 2 MB budget, ~1.1 MB fits, ~323 ms lap in the twin)
                     4+2 Dual-Ring Reed-Solomon UDP Photons
                                       |
-     +--------------+   85 ms   +-----+-----+   120 ms   +-----------+
+     +--------------+   ~0 ms   +-----+-----+   85 ms    +-----------+
      |  HOME (ALU)  | --------> | FRANKFURT | ---------> |   TOKYO   |
      |  0 B local   | <-------- | reflector | <--------- | reflector |
-     |  kill -9 ok  |  110 ms   +-----------+   110 ms   +-----+-----+
+     |  kill -9 sim |   87 ms   +-----------+   122 ms   +-----+-----+
      +--------------+                                          |
-                                                               v
+                                                               v 120 ms
                                                          +-----------+
                                                          |  SYDNEY   |
                                                          | reflector |
                                                          +-----------+
+     Sydney -> Home 110 ms. Delays are the Digital Twin's (orbit-sim), added by
+     the sending reflector; westbound adds 2 ms. No production RTT is measured.
 ```
 
 ## Quickstart

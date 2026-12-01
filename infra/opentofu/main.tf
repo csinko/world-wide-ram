@@ -15,12 +15,18 @@ terraform {
       source  = "hashicorp/google"
       version = "~> 6.0"
     }
+    archive = {
+      source  = "hashicorp/archive"
+      version = "~> 2.4"
+    }
   }
 }
 
 provider "google" {
-  project = var.project_id
-  region  = "us-central1"
+  project               = var.project_id
+  region                = "us-central1"
+  billing_project       = var.project_id
+  user_project_override = true
 }
 
 locals {
@@ -108,17 +114,18 @@ resource "google_compute_firewall" "optional_ssh" {
   target_tags   = ["orbit-reflector", "orbit-mission-control"]
 }
 
-# Custom Declarative NixOS GCE Images (built from flake.nix, uploaded to GCS)
+# Custom Declarative NixOS GCE Images (built from flake.nix, staged in PRIVATE bucket)
 resource "google_compute_image" "nixos_iowa" {
   name   = "orbit-nixos-iowa-${var.image_version}"
   family = "orbit-nixos-iowa"
 
   raw_disk {
-    source = "https://storage.googleapis.com/${google_storage_bucket.nix_cache.name}/images/gce-iowa-${var.image_version}.raw.tar.gz"
+    source = "https://storage.googleapis.com/${google_storage_bucket.gce_images.name}/images/gce-iowa-${var.image_version}.raw.tar.gz"
   }
 
   lifecycle {
     create_before_destroy = true
+    ignore_changes        = [raw_disk]
   }
 }
 
@@ -128,11 +135,12 @@ resource "google_compute_image" "nixos_reflector" {
   family   = "orbit-nixos-${each.key}"
 
   raw_disk {
-    source = "https://storage.googleapis.com/${google_storage_bucket.nix_cache.name}/images/gce-${each.key}-${var.image_version}.raw.tar.gz"
+    source = "https://storage.googleapis.com/${google_storage_bucket.gce_images.name}/images/gce-${each.key}-${var.image_version}.raw.tar.gz"
   }
 
   lifecycle {
     create_before_destroy = true
+    ignore_changes        = [raw_disk]
   }
 }
 

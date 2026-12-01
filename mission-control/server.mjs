@@ -67,6 +67,9 @@ const state = {
   eccHeals: 0,
   killsSurvived: 0,
   dropsSeen: 0,
+  ring0ChambersAlive: 0,
+  incompleteStripes: 0,
+  chambersReplenished: 0,
   stars: 0,
   starMask: 0,
   activeDay: 0,
@@ -295,6 +298,9 @@ function handleTelemetryEvent(ev) {
       state.photonDutyPct = ev.photon_duty_pct;
       state.eccHeals = Math.max(state.eccHeals, ev.ecc_heals);
       state.killsSurvived = Math.max(state.killsSurvived, ev.kills_survived);
+      if (typeof ev.chambers_alive === "number") {
+        state.ring0ChambersAlive = ev.chambers_alive;
+      }
       state.stars = Math.max(state.stars, ev.stars);
       state.starMask = state.starMask | (ev.star_mask || 0);
       state.activeDay = Math.max(state.activeDay, ev.active_day);
@@ -346,6 +352,26 @@ function handleTelemetryEvent(ev) {
       state.dropsSeen += 1;
       break;
 
+    case "stripe_expired": {
+      state.incompleteStripes += 1;
+      const maskBin = Number(ev.mask || 0).toString(2).padStart(6, "0");
+      pushLog(
+        `Incomplete Ring ${ev.ring_id} stripe #${ev.stripe_id} lap #${ev.lap} expired (mask=0b${maskBin}, ${ev.k}/${ev.total})`,
+        "kill",
+      );
+      break;
+    }
+
+    case "chamber_replenished": {
+      state.chambersReplenished += 1;
+      const ch = ev.chamber ? "B" : "A";
+      pushLog(
+        `Auto-replenished Ring ${ev.ring_id} Chamber ${ch} (stripe #${ev.stripe_id}) via fiber delay loop`,
+        "heal",
+      );
+      break;
+    }
+
     case "alu_killed":
       pushLog(`SIGKILL #${ev.kill_num} hit orbit-alu (pid=${ev.pid}); blank CPU respawned`, "kill");
       break;
@@ -387,6 +413,9 @@ function renderMetrics() {
     `orbit_photon_duty_pct ${state.photonDutyPct}`,
     `orbit_ecc_heals_total ${state.eccHeals}`,
     `orbit_alu_kills_survived_total ${state.killsSurvived}`,
+    `orbit_ring0_chambers_alive ${state.alive ? state.ring0ChambersAlive : 0}`,
+    `orbit_incomplete_stripes_total ${state.incompleteStripes}`,
+    `orbit_chambers_replenished_total ${state.chambersReplenished}`,
     `orbit_stars_count ${state.stars}`,
     `orbit_visitor_hits_total ${state.visitorHits}`,
     `orbit_guestbook_entries_total ${state.guestbookTotal}`,
@@ -514,6 +543,35 @@ setInterval(() => {
 
 refreshCachedBuffers();
 
+const HTTP_RATE_WINDOW_MS = 10_000;
+const HTTP_RATE_MAX_REQ = 60;
+const httpRateMap = new Map();
+
+function clientIp(req) {
+  // Trust only the last hop appended by our local Caddy reverse proxy (prevents client XFF spoofing).
+  const xffParts = String(req.headers["x-forwarded-for"] || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return xffParts.length
+    ? xffParts[xffParts.length - 1]
+    : String(req.socket.remoteAddress || "unknown");
+}
+
+function isHttpRateLimited(req) {
+  const ip = clientIp(req);
+  const now = Date.now();
+  let rec = httpRateMap.get(ip);
+  if (!rec || now - rec.start >= HTTP_RATE_WINDOW_MS) {
+    rec = { start: now, count: 1 };
+    httpRateMap.set(ip, rec);
+    if (httpRateMap.size > 10000) httpRateMap.clear();
+    return false;
+  }
+  rec.count += 1;
+  return rec.count > HTTP_RATE_MAX_REQ;
+}
+
 const server = http.createServer((req, res) => {
   const url = (req.url || "/").split("?")[0];
 
@@ -526,6 +584,12 @@ const server = http.createServer((req, res) => {
   if (url === "/metrics") {
     res.writeHead(200, { "Content-Type": "text/plain; version=0.0.4" });
     res.end(renderMetrics());
+    return;
+  }
+
+  if (isHttpRateLimited(req)) {
+    res.writeHead(429, { "Content-Type": "text/plain", "Retry-After": "10" });
+    res.end("429 Too Many Requests\n");
     return;
   }
 
@@ -575,14 +639,7 @@ const server = http.createServer((req, res) => {
         res.end(JSON.stringify({ error: "guestbook wave queue full; retry shortly" }));
         return;
       }
-      // Trust only the last hop appended by our local Caddy reverse proxy (prevents client XFF spoofing).
-      const xffParts = String(req.headers["x-forwarded-for"] || "")
-        .split(",")
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const ip = xffParts.length
-        ? xffParts[xffParts.length - 1]
-        : String(req.socket.remoteAddress || "unknown");
+      const ip = clientIp(req);
       const now = Date.now();
       const lastPost = ipCooldown.get(ip) || 0;
       if (now - lastPost < GUESTBOOK_COOLDOWN_MS) {
@@ -654,7 +711,7 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  if (waitingAssets[assetId].length >= 5000) {
+  if (waitingAssets[assetId].length >= 1000) {
     res.writeHead(503, { "Content-Type": "text/plain", "Retry-After": "1" });
     res.end("Wave queue full; retry shortly\n");
     return;

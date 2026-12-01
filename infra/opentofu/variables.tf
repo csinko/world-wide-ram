@@ -12,7 +12,7 @@ variable "orbit_secret" {
 variable "image_version" {
   type        = string
   default     = "v1"
-  description = "NixOS GCE image version tag uploaded to gs://<project_id>-nix-cache/images/"
+  description = "NixOS GCE image version tag uploaded to private gs://<project_id>-gce-images/images/"
 }
 
 variable "domain" {
@@ -41,4 +41,28 @@ variable "operator_cidr" {
   type        = string
   default     = ""
   description = "Single operator IPv4 CIDR (e.g. 1.2.3.4/32) allowed to send UDP orbit CLI commands; leave blank to block all external UDP"
+}
+
+variable "billing_account_id" {
+  type        = string
+  default     = ""
+  description = "GCP Billing Account ID (e.g. 014ED2-E7CD9E-7C8ABF) for budget alerts & runaway kill-switch"
+}
+
+variable "alert_email" {
+  type        = string
+  default     = ""
+  description = "Email address for Cloud Monitoring egress/uptime alerts and Cloud Billing budget warnings"
+}
+
+variable "headsup_budget_usd" {
+  type        = number
+  default     = 100
+  description = "Monthly USD threshold for early heads-up billing warnings (50%, 80%, 100%)"
+}
+
+variable "killswitch_budget_usd" {
+  type        = number
+  default     = 1000
+  description = "Monthly actual USD spend that trips the emergency kill-switch (stops all VMs + locks down public GCS)"
 }

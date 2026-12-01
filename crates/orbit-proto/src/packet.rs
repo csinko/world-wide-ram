@@ -8,15 +8,29 @@
 //! +------+---+----+----+------+-------+-----------+---------+----------+
 //! | ORB0 | v |kind|tier| dir  |ring_id|payload_len|   lap   |stripe_id |
 //! +------+---+----+----+------+-------+-----------+---------+----------+
-//!  24     25   26   27    28   29..32     32             36        44
-//! +------+----+----+-----+----+------+--------------+--------------+
-//! |shard | k  | m  |hops |idx | pad  |total_dwell_us| lap_start_ms |
-//! +------+----+----+-----+----+------+--------------+--------------+
+//!  24     25   26   27    28   29    30..32   32             36        44
+//! +------+----+----+-----+----+-----+-------+--------------+--------------+
+//! |shard | k  | m  |hops |idx |flags| epoch |total_dwell_us| lap_start_ms |
+//! +------+----+----+-----+----+-----+-------+--------------+--------------+
 //!  44..108                                  108..112    112..112+len
 //! +----------------------------------------+-----------+--------------+
 //! |         RouteHop itinerary (8 x 8 B)   |   CRC32   |   payload    |
 //! +----------------------------------------+-----------+--------------+
 //! ```
+//!
+//! `flags` bit 0 marks an *echo*: a copy of a shard the ALU is holding, sent once round the shortest loop
+//! (Home -> next reflector -> Home) so a SIGKILL never strands a stripe. Bits 1..7 are the *park*
+//! count: a workspace stripe whose turn has not come yet circles the same short loop without counting a
+//! lap, and the count keeps each pass distinct (the ALU stops at 8 and sends full laps from then on).
+//! A packet on the short loop has `hop_count = 2` but keeps its full itinerary in `hops`;
+//! [`OrbitPacket::full_route_len`] recovers it.
+//! `epoch` names the process that emitted the packet (0 = CLI, otherwise the ALU's boot clock); the ALU
+//! never mixes shards of two epochs in one Reed-Solomon decode. See RFC-0001 section 1.1.
+
+/// `flags` bit: this shard is an echo (joins or starts a stripe at Home, never forwarded again).
+pub const PKT_FLAG_ECHO: u8 = 0x01;
+/// Largest park count the flags byte can carry (7 bits).
+pub const PKT_PARK_MAX: u8 = 0x7F;
 
 pub const MAGIC: [u8; 4] = *b"ORB0";
 pub const PROTO_VERSION: u8 = 1;
@@ -33,12 +47,18 @@ pub const RING_WEB_CONTENT: u16 = 2;
 /// Ring 3 carries the 16-entry circular 1994 guestbook (zero database, zero disk).
 pub const RING_GUESTBOOK: u16 = 3;
 
-/// Standard 4+2 Reed-Solomon stripe geometry used across the planetary ring.
+/// Standard 4+2 Reed-Solomon stripe geometry and generalized `k+m <= 6` limits.
 pub const DEFAULT_SHARD_LEN: usize = 512;
 pub const DEFAULT_DATA_SHARDS: usize = 4;
 pub const DEFAULT_PARITY_SHARDS: usize = 2;
 pub const DEFAULT_TOTAL_SHARDS: usize = DEFAULT_DATA_SHARDS + DEFAULT_PARITY_SHARDS;
 pub const DEFAULT_STRIPE_LEN: usize = DEFAULT_SHARD_LEN * DEFAULT_DATA_SHARDS;
+/// Upper bounds for generalized 6-shard RS modes (`2+4` Ring 0, `3+3` Ring 1/2/3, `4+2` legacy).
+pub const MAX_RS_SHARD_LEN: usize = 700;
+pub const MAX_RS_DATA_SHARDS: usize = 4;
+pub const MAX_RS_PARITY_SHARDS: usize = 4;
+/// Bit 15 of `stripe_id` distinguishes Chamber A (0) from Chamber B (1) on dual-chamber rings.
+pub const CHAMBER_BIT: u32 = 1 << 15;
 
 /// L1 in-packet register header budget (rides inline inside every workspace stripe).
 pub const REG_CAPACITY_BYTES: usize = 16;
@@ -465,6 +485,12 @@ pub struct OrbitPacket {
     pub parity_shards: u8,
     pub hop_count: u8,
     pub hop_idx: u8,
+    /// Echo copy of a shard held at Home (`PKT_FLAG_ECHO`).
+    pub echo: bool,
+    /// Park count (flags bits 1..7): passes round the short loop at this lap while waiting its turn.
+    pub park: u8,
+    /// Emitter epoch (0 = CLI, else the emitting ALU's boot clock, low 16 bits of ms).
+    pub epoch: u16,
     /// Accumulated silicon processing time (microseconds) across hops on this lap.
     pub total_dwell_us: u32,
     pub lap_start_ms: u64,
@@ -487,6 +513,9 @@ impl Default for OrbitPacket {
             parity_shards: 0,
             hop_count: 0,
             hop_idx: 0,
+            echo: false,
+            park: 0,
+            epoch: 0,
             total_dwell_us: 0,
             lap_start_ms: 0,
             hops: [RouteHop::default(); MAX_HOPS],
@@ -502,6 +531,16 @@ impl OrbitPacket {
         self.hop_count = count as u8;
         self.hop_idx = 0;
         self.hops[..count].copy_from_slice(&route[..count]);
+    }
+
+    /// Length of the full itinerary: `hop_count`, or for a packet on the short loop (echo or parked,
+    /// `hop_count = 2`) the number of leading itinerary entries that are set.
+    pub fn full_route_len(&self) -> u8 {
+        if !self.echo && self.park == 0 {
+            return self.hop_count;
+        }
+        let n = self.hops.iter().take_while(|h| h.port != 0).count() as u8;
+        n.max(self.hop_count)
     }
 
     pub fn current_hop(&self) -> Option<RouteHop> {
@@ -540,7 +579,8 @@ impl OrbitPacket {
         buf[26] = self.parity_shards;
         buf[27] = self.hop_count;
         buf[28] = self.hop_idx;
-        buf[29..32].copy_from_slice(&[0u8; 3]);
+        buf[29] = (if self.echo { PKT_FLAG_ECHO } else { 0 }) | ((self.park & PKT_PARK_MAX) << 1);
+        buf[30..32].copy_from_slice(&self.epoch.to_be_bytes());
         buf[32..36].copy_from_slice(&self.total_dwell_us.to_be_bytes());
         buf[36..44].copy_from_slice(&self.lap_start_ms.to_be_bytes());
 
@@ -599,6 +639,9 @@ impl OrbitPacket {
             parity_shards: buf[26],
             hop_count: buf[27],
             hop_idx: buf[28],
+            echo: (buf[29] & PKT_FLAG_ECHO) != 0,
+            park: buf[29] >> 1,
+            epoch: u16::from_be_bytes([buf[30], buf[31]]),
             total_dwell_us: u32::from_be_bytes(buf[32..36].try_into().ok()?),
             lap_start_ms: u64::from_be_bytes(buf[36..44].try_into().ok()?),
             hops,
@@ -631,6 +674,9 @@ mod tests {
         pkt.ring_id = 3;
         pkt.kind = PacketKind::DataShard;
         pkt.lap = 42;
+        pkt.echo = true;
+        pkt.park = 0x55;
+        pkt.epoch = 0xBEEF;
         pkt.set_route(&[
             RouteHop::new([127, 0, 0, 1], 9000, 0),
             RouteHop::new([127, 0, 0, 1], 9101, 1),
@@ -643,6 +689,9 @@ mod tests {
         let decoded = OrbitPacket::decode(&wire[..len]).unwrap();
         assert_eq!(decoded.ring_id, 3);
         assert_eq!(decoded.lap, 42);
+        assert!(decoded.echo);
+        assert_eq!(decoded.park, 0x55);
+        assert_eq!(decoded.epoch, 0xBEEF);
         assert_eq!(&decoded.payload[..5], b"hello");
 
         // Flip one payload bit and verify CRC rejects the corrupted packet.

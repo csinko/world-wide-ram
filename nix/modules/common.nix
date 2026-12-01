@@ -31,10 +31,10 @@ in {
     services.openssh.enable = lib.mkForce false;
 
     # Stream service logs to GCP serial port 1 for zero-SSH observability.
-    services.journald.extraConfig = ''
-      ForwardToConsole=yes
-      MaxLevelConsole=info
-    '';
+    services.journald.settings.Journal = {
+      ForwardToConsole = lib.mkDefault true;
+      MaxLevelConsole = lib.mkDefault "info";
+    };
 
     # Keep GCE images minimal and fast to boot.
     documentation.enable = false;

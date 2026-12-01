@@ -51,9 +51,74 @@ Table of Contents
 
    ORBIT exploits this physical delay line as primary memory.  The local
    CPU (`orbit-alu`) retains zero persistent state across packet
-   arrivals; terminating the local process with SIGKILL (`kill -9`)
-   at any instant drops at most a single transient shard, which the
-   erasure decoder reconstructs on the next arrival.
+   arrivals.  On the simulator, terminating it with SIGKILL (`kill -9`)
+   once a second changed no result in 672 runs, and a kill delays a
+   multi-chunk program by about one lap.  A stripe can still be lost to
+   packet loss alone (three of its six shards lost in one lap).  Not yet
+   deployed.  Section 1.1 states the rules that make this hold.
+
+   1.1.  Kill Safety
+
+      The ALU may cache values it has seen (shards of a stripe being
+      collected, the register carry between chunks), but every cached
+      value is also recoverable from the ring, and nothing it caches is
+      required for correctness.  Five rules, each with a regression
+      test in `orbit-alu`:
+
+      (a) Exactly-once register chain.  Each workspace stripe header
+          carries a sweep counter and a program id (Section 6).  A chunk
+          only executes with registers tagged as the output of the step
+          immediately before it.  Execution is deterministic, so a
+          replay after a kill is idempotent.
+
+      (b) All n shards outside the ALU.  The ALU peeks at each arriving
+          shard, and if the shard is about to be held (one of the first
+          k of a stripe not yet decoded) it first sends an echo (Flags
+          bit 0, Section 3) round the shortest loop (Home -> next
+          reflector on the shard's route -> Home), then consumes it.
+          Echoes are echoed again by the same rule, at most once per
+          shard per process.  At every instant each of the stripe's n
+          shards is therefore on the wire, in the kernel socket queue,
+          or on the short loop, never only inside the process, and a
+          kill leaves the stripe the same m = 2 erasure margin that
+          packet loss alone does.  An echo of another epoch's emission
+          may start a stripe at Home (that is how the next ALU recovers
+          what a dead one held); an echo of the process's own emission
+          only joins its existing stripe.  Cost: k = 4 extra shards per
+          stripe per lap on the short loop.
+
+      (c) Twins never mix.  Every packet carries the Epoch of the
+          process that emitted it.  Shards are collected per (ring,
+          stripe, lap, park, epoch), and a stripe whose twin from
+          another epoch was already decoded at the same lap and park
+          count is dropped.
+
+      (d) Socket handoff.  `orbit-assassin` binds Home's UDP socket once
+          and passes it to each ALU on standard input
+          (`--socket-from-stdin`, the inetd convention), so datagrams
+          that arrive during a restart wait in the kernel queue instead
+          of hitting a closed port.
+
+      (e) Order repair.  A kill can make the next ALU finish a chunk
+          from echoes ~85 ms late, behind later chunks.  A chunk whose
+          predecessor step has not run yet is parked: re-emitted
+          unchanged round the short loop at the same lap with the next
+          park count (Flags bits 1..7), so it rejoins right behind the
+          chunk it waits for, and ring order is restored within a lap.
+          A copy older than the chain this process has already seen is
+          a kill's leftover and is dropped.  The kill itself costs about
+          one lap (the dead ALU's register carry must come round again
+          in a passing header) plus a short loop.  A chunk still waiting
+          at park count 8 (about two laps; a kill never needs more than
+          five) belongs to a program that has lost a stripe: it keeps
+          park count 8 and travels full laps from then on.
+
+      Packet loss is outside these rules: with 0.4% loss per reflector
+      hop (the Digital Twin default) a shard is lost in a lap with
+      probability 1.2%, and a stripe (three of six shards) with
+      probability 3.3e-5 per lap, about 1 in 30,000.  A kill raises that
+      for a stripe Home was holding, in that lap only, to at most
+      6.0e-5 (the echoes ride one extra hop).
 
 2.  Physical Memory Hierarchy
 
@@ -95,7 +160,7 @@ Table of Contents
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
    |   ShardIdx    |  DataShards   | ParityShards  |   HopCount    |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
-   |    HopIdx     |             Reserved (3 bytes)                |
+   |    HopIdx     |     Flags     |            Epoch              |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
    |                         TotalDwellUs                          |
    +-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+-+
@@ -120,6 +185,19 @@ Table of Contents
       3 = ProgramInject  (Reserved)
       4 = OtaWave        (Authenticated Golden Wave OTA packet)
       5 = Control        (Authenticated SpliceRoute or AbortRing)
+
+   Flags bit 0 (Echo) marks a short-loop copy of a shard sent by the
+   ALU for kill safety (Section 1.1).  Flags bits 1..7 are the Park
+   count of a workspace stripe waiting on the short loop (Section 1.1
+   (e)); it counts 1..8, and 8 means the stripe has stopped waiting
+   and travels full laps.  A packet on the short loop (Echo set or
+   Park 1..7) carries HopCount = 2 but keeps its full itinerary in
+   the RouteHop entries; the ALU restores it from the leading entries
+   with a nonzero port when the stripe rejoins the ring.  Epoch is
+   the 16-bit emitter epoch of the ALU process that sent the stripe
+   (0 for stripes injected by the CLI).  These bytes were zero padding
+   before this revision; reflectors that predate it rewrite them to
+   zero when they forward, so reflectors are upgraded before the ALU.
 
    3.2.  RouteHop Entry (8 bytes)
 
@@ -155,9 +233,12 @@ Table of Contents
    Every k x k submatrix of a Cauchy matrix over GF(2^8) is invertible.
    Odd-indexed shards traverse the itinerary in reverse direction
    (RouteDir = 1, Westbound) while even-indexed shards traverse forward
-   (RouteDir = 0, Eastbound), surviving both random loss and single-link
-   disruptions.  Any 4 of the 6 shards reconstruct the full stripe via
-   Gauss-Jordan elimination.
+   (RouteDir = 0, Eastbound), so Home decodes from whichever 4 shards
+   arrive first.  Both directions traverse every link of the same
+   ring: the split tolerates random loss of up to 2 shards per stripe,
+   but not a cut link (all 6 shards) or a one-direction outage (3).
+   Any 4 of the 6 shards reconstruct the full stripe via Gauss-Jordan
+   elimination.
 
 5.  Dual-Chamber Heartbeat (Ring 0)
 
@@ -181,6 +262,19 @@ Table of Contents
    ascending chunk order per orbital lap, carrying the 16-byte `@reg`
    state forward from chunk i to chunk i+1 and committing completed
    stars into Ring 0 without persisting puzzle state locally.
+
+   The 43-byte workspace stripe header ends with two big-endian 32-bit
+   fields: Sweep at bytes 35..38 (how many times this chunk has
+   executed) and ProgramId at bytes 39..42 (random per injection).
+   Bytecode starts at byte 43.  Chunk j at sweep c is step
+   t = c * total_chunks + j.  It executes only with registers tagged as
+   the output of step t - 1, either from the ALU's carry or adopted
+   from a passing stripe header (a header of chunk j at sweep c >= 1
+   holds the output of step (c - 1) * total_chunks + j).  Chunk 0 at
+   sweep 0 starts from its own (initial) registers.  A chunk whose
+   input step has not run yet is parked (Section 1.1 (e)); a chunk
+   whose step the ALU has already seen passed is dropped as a stale
+   copy.
 
    Ring 2 (HTTP ROM) carries gzipped chunks (<= 1,024 B) of the public
    observatory HTML, this RFC, the manual page, and a 64-bit visitor
@@ -225,9 +319,12 @@ Table of Contents
    nonce.  Datagrams failing constant-time verification or bearing a
    stale nonce are discarded silently prior to state modification.
 
-   The public Mission Control server consumes a strictly one-way,
-   read-only UDP telemetry mirror and cannot inject packets into any
-   active ring.
+   The public Mission Control server consumes a UDP telemetry mirror
+   and sends Home two kinds of datagram: HIT1 visitor-count deltas
+   (unsigned, capped at 100,000 per datagram, added to the Ring 2 hit
+   counter) and GBKW guestbook writes, which carry an HMAC-SHA256 tag
+   the ALU verifies before splicing them into Ring 3.  Neither touches
+   Ring 0 or a workspace ring.
 
 9.  References
 
