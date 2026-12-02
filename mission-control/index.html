@@ -309,360 +309,145 @@
   <tt>[ POWERED BY ORBIT ] [ 0 B LOCAL DISK ] [ VIEWERS: <span id="st-viewers">0</span> ]</tt>
 </p>
 
-<script type="text/javascript">
-(function () {
-  var routes = document.querySelectorAll(".route");
-  var lens = [];
-  for (var i = 0; i < routes.length; i++) lens.push(routes[i].getTotalLength());
+<script>
+(()=>{
+  const $=i=>document.getElementById(i),
+  routes=document.querySelectorAll(".route"),
+  lens=[...routes].map(r=>r.getTotalLength()),
+  pkt=$("pkt"),gbPkt=$("gb-pkt"),wsBlips=$("ws-blips"),btn=$("follow-btn"),stLine=$("status-line"),
+  places=["Iowa","Frankfurt","Tokyo","Sydney","Iowa"],
+  LAP_KM=40075,AU_KM=149597870.7,
+  MS=[[0,"Earth"],[384400,"Moon"],[225e6,"Mars"],[778.5e6,"Jupiter"],[1434e6,"Saturn"],[2871e6,"Uranus"],[4495e6,"Neptune"],[5906e6,"Pluto"],[25e9,"Voyager 1"],[9461e9,"1 Light-Year"]];
 
-  var pkt = document.getElementById("pkt");
-  var gbPkt = document.getElementById("gb-pkt");
-  var wsBlipsEl = document.getElementById("ws-blips");
-  var btn = document.getElementById("follow-btn");
-  var statusLine = document.getElementById("status-line");
-  var places = ["Iowa", "Frankfurt", "Tokyo", "Sydney", "Iowa"];
-  var LAP_KM = 40075;
-  var AU_KM = 149597870.7;
-  var MILESTONES = [
-    [0, "Earth"],
-    [384400, "Moon"],
-    [225000000, "Mars"],
-    [778500000, "Jupiter"],
-    [1434000000, "Saturn"],
-    [2871000000, "Uranus"],
-    [4495000000, "Neptune"],
-    [5906000000, "Pluto"],
-    [25000000000, "Voyager 1"],
-    [9461000000000, "1 Light-Year"]
-  ];
+  let state={alive:0,lap:0,rttMs:0,dwellUs:0,starDay1:0,stars:0,starMask:0,starsArr:[],eccHeals:0,killsSurvived:0,rttHistory:[],workspace:{active:0}},
+  selAddr="0x0001",selKey="day:1",slow=0,liveHop=0,liveAt=performance.now(),gbAt=0,rMask=-1;
 
-  var state = { alive: false, lap: 0, rttMs: 0, dwellUs: 0, starDay1: 0, stars: 0, starMask: 0, starsArr: [], eccHeals: 0, killsSurvived: 0, rttHistory: [], workspace: { active: false } };
-  var selectedAddr = "0x0001";
-  var selectedKey = "day:1";
-  var slowMode = false;
-  var liveHop = 0;
-  var liveHopAt = performance.now();
-  var gbLaunchAt = 0;
-  var renderedMask = -1;
+  const fmtKm=k=>k>=1e9?(k/1e9).toFixed(2)+"B km":k>=1e6?(k/1e6).toFixed(1)+"M km":k>=1e3?(k/1e3).toFixed(0)+"k km":Math.round(k)+" km",
+  ptOn=f=>{let p=((f%1)+1)%1,h=Math.min(p*4|0,3);return routes[h].getPointAtLength(lens[h]*(p*4-h))},
+  mv=(e,p)=>{e.setAttribute("cx",p.x);e.setAttribute("cy",p.y)},
+  setHop=i=>{let lh=$("last-hop"),nh=$("next-hop");if(lh)lh.textContent=places[i%4];if(nh)nh.textContent=places[i%4+1]},
+  selVal=()=>{if(selKey.startsWith("day:")){let d=+selKey.slice(4)-1;return(state.starsArr&&state.starsArr[d])||(d==0?state.starDay1:0)||0}return state[selKey]||0};
 
-  function fmtKm(km) {
-    if (km >= 1e9) return (km / 1e9).toFixed(2) + "B km";
-    if (km >= 1e6) return (km / 1e6).toFixed(1) + "M km";
-    if (km >= 1e3) return (km / 1e3).toFixed(0) + "k km";
-    return Math.round(km) + " km";
+  function renderCosmic(st){
+    let km=(st.lap||0)*LAP_KM,prev=MS[0],next=MS[MS.length-1];
+    $("cosmic-km").textContent=`${fmtKm(km)} (${(km/AU_KM).toFixed(2)} AU)`;
+    $("cosmic-chambers").textContent=`CHAMBERS: ${st.ring0ChambersAlive||0}/2 (2+4 RS)`;
+    for(let i=1;i<MS.length;i++){if(km<MS[i][0]){prev=MS[i-1];next=MS[i];break}prev=MS[i]}
+    let pct=next[0]>prev[0]?Math.min(100,Math.max(0,(km-prev[0])/(next[0]-prev[0])*100)):100;
+    $("cosmic-bar").style.width=pct.toFixed(1)+"%";
+    $("cosmic-leg").textContent=`Past ${prev[1]} -> ${next[1]} (${pct.toFixed(1)}%, ${fmtKm(Math.max(0,next[0]-km))} to go)`;
   }
 
-  function renderCosmic(st) {
-    var km = (st.lap || 0) * LAP_KM;
-    var au = km / AU_KM;
-    document.getElementById("cosmic-km").textContent = fmtKm(km) + " (" + au.toFixed(2) + " AU)";
-    document.getElementById("cosmic-chambers").textContent = "CHAMBERS: " + (st.ring0ChambersAlive || 0) + "/2 (2+4 RS)";
-    var prev = MILESTONES[0], next = MILESTONES[MILESTONES.length - 1];
-    for (var i = 1; i < MILESTONES.length; i++) {
-      if (km < MILESTONES[i][0]) {
-        prev = MILESTONES[i - 1];
-        next = MILESTONES[i];
-        break;
-      }
-      prev = MILESTONES[i];
-    }
-    var pct = next[0] > prev[0] ? Math.min(100, Math.max(0, ((km - prev[0]) / (next[0] - prev[0])) * 100)) : 100;
-    document.getElementById("cosmic-bar").style.width = pct.toFixed(1) + "%";
-    document.getElementById("cosmic-leg").textContent =
-      "Past " + prev[1] + " -> " + next[1] + " (" + pct.toFixed(1) + "%, " + fmtKm(Math.max(0, next[0] - km)) + " to go)";
+  function renderScope(st){
+    let h=st.rttHistory||[];if(!h.length)return;
+    let mn=1e9,mx=0,sm=0;
+    for(let[r]of h){if(r<mn)mn=r;if(r>mx)mx=r;sm+=r}
+    let pad=Math.max(4,Math.round((mx-mn)*.25)),lo=Math.max(0,mn-pad),hi=mx+pad,sp=Math.max(1,hi-lo),pts=[],hh="",n=Math.max(1,h.length-1);
+    h.forEach(([r,,hl],j)=>{
+      let x=h.length==1?370:j/n*736+2,y=66-(r-lo)/sp*58;
+      pts.push(x.toFixed(1)+","+y.toFixed(1));
+      if(hl>0)hh+=`<circle cx=${x.toFixed(1)} cy=${y.toFixed(1)} r=3.2 fill=#fc3 />`;
+    });
+    $("scope-line").setAttribute("points",pts.join(" "));
+    $("scope-heals").innerHTML=hh;$("scope-hi").textContent=hi+" ms";$("scope-lo").textContent=lo+" ms";
+    $("scope-stats").textContent=`MIN ${mn} | AVG ${(sm/h.length).toFixed(1)} | MAX ${mx} ms | JITTER ${mx-mn} ms | DWELL ${st.dwellUs||0} us`;
   }
 
-  function renderScope(st) {
-    var h = st.rttHistory || [];
-    if (!h.length) return;
-    var min = 1e9, max = 0, sum = 0;
-    for (var i = 0; i < h.length; i++) {
-      var r = h[i][0];
-      if (r < min) min = r;
-      if (r > max) max = r;
-      sum += r;
-    }
-    var avg = sum / h.length;
-    var pad = Math.max(4, Math.round((max - min) * 0.25));
-    var lo = Math.max(0, min - pad), hi = max + pad;
-    var span = Math.max(1, hi - lo);
-    var pts = [];
-    var healsHtml = "";
-    var n = Math.max(1, h.length - 1);
-    for (var j = 0; j < h.length; j++) {
-      var x = h.length === 1 ? 370 : (j / n) * 736 + 2;
-      var y = 66 - ((h[j][0] - lo) / span) * 58;
-      pts.push(x.toFixed(1) + "," + y.toFixed(1));
-      if (h[j][2] > 0) {
-        healsHtml += "<circle cx=\"" + x.toFixed(1) + "\" cy=\"" + y.toFixed(1) + "\" r=\"3.2\" fill=\"#ffcc33\"/>";
-      }
-    }
-    document.getElementById("scope-line").setAttribute("points", pts.join(" "));
-    document.getElementById("scope-heals").innerHTML = healsHtml;
-    document.getElementById("scope-hi").textContent = hi + " ms";
-    document.getElementById("scope-lo").textContent = lo + " ms";
-    document.getElementById("scope-stats").textContent =
-      "MIN " + min + " | AVG " + avg.toFixed(1) + " | MAX " + max + " ms | JITTER " + (max - min) + " ms | DWELL " + (st.dwellUs || 0) + " us";
+  function renderWs(st){
+    let ws=st.workspace||{};
+    if(!ws.active){$("ws-title").textContent="RING 1 WORKSPACE: IDLE (ready for AoC injection)";$("ws-body").style.display="none";wsBlips.innerHTML="";return}
+    $("ws-body").style.display="block";
+    let tc=Math.max(1,ws.totalChunks||1),hex=(ws.regHex||"").padEnd(32,"0").toUpperCase(),rh="";
+    $("ws-title").textContent=`RING ${ws.ringId||1} SOLVING LIVE: LAP #${ws.lap||0} | ${ws.steps||0} STEPS`;
+    $("ws-bar").style.width=Math.min(100,((ws.chunk||0)+1)/tc*100).toFixed(1)+"%";
+    $("ws-meta").textContent=`Chunk ${(ws.chunk||0)+1} / ${tc} orbiting Earth`;
+    for(let b=0;b<16;b++){let s=hex.slice(b*2,b*2+2);rh+=`<span class="reg-b${s!="00"?" nz":""}">${b.toString(16).toUpperCase()}:${s}</span>`}
+    $("ws-regs").innerHTML=rh;
   }
 
-  function renderWorkspace(st) {
-    var ws = st.workspace || { active: false };
-    var title = document.getElementById("ws-title");
-    var body = document.getElementById("ws-body");
-    if (!ws.active) {
-      title.textContent = "RING 1 WORKSPACE: IDLE (ready for Advent of Code injection)";
-      body.style.display = "none";
-      wsBlipsEl.innerHTML = "";
+  function renderDir(st){
+    let mask=(st.starMask||0)|1;
+    if(mask===rMask){
+      for(let d=1;d<=25;d++)if(mask&(1<<(d-1))){let e=$("val-day"+d);if(e)e.textContent=(st.starsArr&&st.starsArr[d-1])||(d==1?st.starDay1:0)||0}
+      $("val-stars").textContent=st.stars||0;$("val-eccHeals").textContent=st.eccHeals||0;$("val-killsSurvived").textContent=st.killsSurvived||0;
       return;
     }
-    body.style.display = "block";
-    var tc = Math.max(1, ws.totalChunks || 1);
-    var pct = Math.min(100, (((ws.chunk || 0) + 1) / tc) * 100);
-    title.textContent = "RING " + (ws.ringId || 1) + " SOLVING LIVE: LAP #" + (ws.lap || 0) + " | " + (ws.steps || 0) + " VM STEPS";
-    document.getElementById("ws-bar").style.width = pct.toFixed(1) + "%";
-    document.getElementById("ws-meta").textContent = "Chunk " + ((ws.chunk || 0) + 1) + " / " + tc + " orbiting Earth";
-    var hex = (ws.regHex || "00000000000000000000000000000000").toUpperCase();
-    var rhtml = "";
-    for (var b = 0; b < 16; b++) {
-      var byteStr = hex.slice(b * 2, b * 2 + 2) || "00";
-      rhtml += "<span class=\"reg-b" + (byteStr !== "00" ? " nz" : "") + "\">" + b.toString(16).toUpperCase() + ":" + byteStr + "</span>";
-    }
-    document.getElementById("ws-regs").innerHTML = rhtml;
+    rMask=mask;
+    let rows=[];
+    for(let d=1;d<=25;d++)if(mask&(1<<(d-1)))rows.push([
+      "0x"+d.toString(16).toUpperCase().padStart(4,"0"),"day:"+d,
+      d<=24?`Day ${Math.ceil(d/2)} Part ${d%2?1:2}`:"Bonus Star",
+      "val-day"+d,(st.starsArr&&st.starsArr[d-1])||(d==1?st.starDay1:0)||0
+    ]);
+    rows.push(["0x0020","stars","Total Stars","val-stars",st.stars||0],["0x0028","eccHeals","Reed-Solomon Heals","val-eccHeals",st.eccHeals||0],["0x0030","killsSurvived","CPU kill -9s Survived","val-killsSurvived",st.killsSurvived||0]);
+    let cl=$("last-hop")?$("last-hop").textContent:"Iowa",cn=$("next-hop")?$("next-hop").textContent:"Frankfurt";
+    $("mem-tbody").innerHTML=rows.map(([a,k,l,id,v],r)=>`<tr><td><a href=#mem class=cell-pick data-key="${k}" data-addr="${a}">${a}</a></td><td>${l}</td><td><tt id=${id}>${v}</tt></td>${r?"":`<td rowspan=${rows.length}><tt id=last-hop>${cl}</tt></td><td rowspan=${rows.length}><tt id=next-hop>${cn}</tt></td>`}</tr>`).join("");
   }
 
-  function selectedValue() {
-    if (selectedKey.indexOf("day:") === 0) {
-      var d = parseInt(selectedKey.slice(4), 10) - 1;
-      if (state.starsArr && state.starsArr.length > d) return state.starsArr[d] || 0;
-      return d === 0 ? (state.starDay1 || 0) : 0;
-    }
-    return state[selectedKey] || 0;
+  function renderState(st){
+    state=st;
+    let mode=!st.alive?"FLATLINE / WAITING":st.orbitMode=="hibernating"?"HIBERNATING (CLOUD)":"ALIVE";
+    $("mast").textContent=`${mode} | ${st.viewers||0} viewers`;
+    $("st-alive").textContent=mode;
+    $("st-rtt").textContent=st.rttMs?st.rttMs+" ms":"-- ms";
+    $("st-duty").textContent=Number(st.photonDutyPct||0).toFixed(2)+"%";
+    $("st-heals").textContent=st.eccHeals||0;$("st-kills").textContent=st.killsSurvived||0;$("st-viewers").textContent=st.viewers||0;
+    renderCosmic(st);renderScope(st);renderWs(st);renderDir(st);
+    $("lap-odometer").textContent=String(st.lap||0).padStart(7,"0");
+    $("hit-odometer").textContent=String(st.visitorHits||0).padStart(7,"0");
+    if(st.guestbookEntries&&st.guestbookEntries.length)$("gb-list").textContent=st.guestbookEntries.map(e=>`[lap #${e.lapSigned} | ${fmtKm(Math.max(0,(st.lap||0)-(e.lapSigned||0))*LAP_KM)}] ${e.name}: ${e.msg}`).join("\n");
+    ["Iowa (Home)","Frankfurt","Tokyo","Sydney"].forEach((nm,n)=>{let v=(st.nodeVersions&&st.nodeVersions[n])||1;$("lbl-"+n).textContent=v>1?nm+" v"+v:nm});
+    if(st.recentLogs&&st.recentLogs.length)$("logbox").textContent=st.recentLogs.slice(0,15).map(l=>`[${new Date(l.ts).toLocaleTimeString()}] ${l.text}`).join("\n");
+    if(!slow)stLine.textContent=st.alive?`Inspecting ${selAddr} = ${selVal()} (lap #${st.lap}, ${st.rttMs} ms RTT)`:"Waiting for live planetary heartbeat...";
   }
 
-  function renderDirectoryRows(st) {
-    var mask = (st.starMask || 0) | 1;
-    if (mask === renderedMask) {
-      for (var d = 1; d <= 25; d++) {
-        if ((mask & (1 << (d - 1))) !== 0) {
-          var el = document.getElementById("val-day" + d);
-          if (el) {
-            var v = (st.starsArr && st.starsArr.length >= d) ? st.starsArr[d - 1] : (d === 1 ? st.starDay1 : 0);
-            el.textContent = v || 0;
-          }
-        }
-      }
-      document.getElementById("val-stars").textContent = st.stars || 0;
-      document.getElementById("val-eccHeals").textContent = st.eccHeals || 0;
-      document.getElementById("val-killsSurvived").textContent = st.killsSurvived || 0;
-      return;
+  $("mem-tbody").onclick=e=>{
+    let t=e.target;if(!t||!t.classList||!t.classList.contains("cell-pick"))return;
+    e.preventDefault();if(slow)return;
+    selAddr=t.dataset.addr;selKey=t.dataset.key;
+    stLine.textContent=`Selected ${selAddr} = ${selVal()}. Press Follow to trace one lap.`;
+  };
+
+  btn.onclick=()=>{
+    if(slow)return;slow=1;btn.disabled=1;
+    stLine.textContent=`CPU stalled waiting for ${selAddr} to circle Earth...`;
+    let s=performance.now();
+    (function go(now){
+      let p=Math.min((now-s)/6000,1),h=Math.min(p*4|0,3),hp=p==1?1:p*4-h;
+      setHop(h);mv(pkt,routes[h].getPointAtLength(lens[h]*hp));
+      if(p<1)requestAnimationFrame(go);
+      else{slow=0;btn.disabled=0;setHop(0);stLine.textContent=`Read complete: ${selAddr} -> ${selVal()} (real RTT: ${state.rttMs||"--"} ms)`}
+    })(s);
+  };
+
+  (function loop(now){
+    if(!slow&&state.alive){let lm=Math.max(80,(state.rttMs||320)/4);mv(pkt,routes[liveHop].getPointAtLength(lens[liveHop]*Math.min((now-liveAt)/lm,1)))}
+    if(gbAt){let gp=(now-gbAt)/Math.max(330,state.rttMs||330);if(gp>=1){gbAt=0;mv(gbPkt,{x:-20,y:-20})}else mv(gbPkt,ptOn(gp))}
+    if(state.workspace&&state.workspace.active){
+      let tc=Math.min(16,Math.max(1,state.workspace.totalChunks||1)),b=(now%Math.max(250,state.rttMs||330))/Math.max(250,state.rttMs||330),h="";
+      for(let c=0;c<tc;c++){let p=ptOn(b+c/tc);h+=`<circle class=wspkt cx=${p.x.toFixed(1)} cy=${p.y.toFixed(1)} r=4 />`}
+      wsBlips.innerHTML=h;
     }
-    renderedMask = mask;
+    requestAnimationFrame(loop);
+  })(performance.now());
 
-    var rows = [];
-    for (var day = 1; day <= 25; day++) {
-      if ((mask & (1 << (day - 1))) !== 0) {
-        var hex = "0x" + ("0000" + day.toString(16).toUpperCase()).slice(-4);
-        var val = (st.starsArr && st.starsArr.length >= day) ? st.starsArr[day - 1] : (day === 1 ? st.starDay1 : 0);
-        var starLabel = day <= 24 ? ("Day " + Math.ceil(day / 2) + " Part " + (day % 2 === 1 ? 1 : 2)) : "Bonus Star";
-        rows.push({ addr: hex, key: "day:" + day, label: starLabel, id: "val-day" + day, val: val || 0 });
-      }
-    }
-    rows.push({ addr: "0x0020", key: "stars", label: "Total Stars", id: "val-stars", val: st.stars || 0 });
-    rows.push({ addr: "0x0028", key: "eccHeals", label: "Reed-Solomon Heals", id: "val-eccHeals", val: st.eccHeals || 0 });
-    rows.push({ addr: "0x0030", key: "killsSurvived", label: "CPU kill -9s Survived", id: "val-killsSurvived", val: st.killsSurvived || 0 });
+  $("gb-form").onsubmit=e=>{
+    e.preventDefault();let n=$("gb-name"),m=$("gb-msg"),st=$("gb-status"),b=$("gb-btn");
+    b.disabled=1;gbAt=performance.now();st.textContent="launching signature around Earth on Ring 3...";
+    fetch("/guestbook",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:n.value,msg:m.value})}).then(r=>{
+      b.disabled=0;
+      if(r.ok){st.textContent=`orbiting on Ring 3 (wait ${r.headers.get("X-WWRAM-Wait-Ms")||"?"} ms, 40,075 km/lap)`;m.value=""}
+      else st.textContent=`rejected (${r.status})`;
+    }).catch(()=>{b.disabled=0;st.textContent="error"});
+  };
 
-    var curLast = document.getElementById("last-hop") ? document.getElementById("last-hop").textContent : "Iowa";
-    var curNext = document.getElementById("next-hop") ? document.getElementById("next-hop").textContent : "Frankfurt";
-    var html = "";
-    for (var r = 0; r < rows.length; r++) {
-      html += "<tr><td><a href=\"#mem\" class=\"cell-pick\" data-key=\"" + rows[r].key + "\" data-addr=\"" + rows[r].addr + "\">" + rows[r].addr + "</a></td>";
-      html += "<td>" + rows[r].label + "</td><td><tt id=\"" + rows[r].id + "\">" + rows[r].val + "</tt></td>";
-      if (r === 0) {
-        html += "<td rowspan=\"" + rows.length + "\"><tt id=\"last-hop\">" + curLast + "</tt></td>";
-        html += "<td rowspan=\"" + rows.length + "\"><tt id=\"next-hop\">" + curNext + "</tt></td>";
-      }
-      html += "</tr>";
-    }
-    document.getElementById("mem-tbody").innerHTML = html;
-  }
-
-  function setHopText(idx) {
-    var i = idx % 4;
-    var lh = document.getElementById("last-hop");
-    var nh = document.getElementById("next-hop");
-    if (lh) lh.textContent = places[i];
-    if (nh) nh.textContent = places[i + 1];
-  }
-
-  function pointOnOrbit(frac) {
-    var p = ((frac % 1) + 1) % 1;
-    var hop = Math.min(Math.floor(p * 4), 3);
-    var hp = p * 4 - hop;
-    return routes[hop].getPointAtLength(lens[hop] * hp);
-  }
-
-  function moveEl(el, pt) {
-    el.setAttribute("cx", pt.x);
-    el.setAttribute("cy", pt.y);
-  }
-
-  function renderState(st) {
-    state = st;
-    var mode = !st.alive ? "FLATLINE / WAITING" : (st.orbitMode === "hibernating" ? "HIBERNATING (CLOUD)" : "ALIVE");
-    document.getElementById("mast").textContent = mode + " | " + (st.viewers || 0) + " viewers";
-    document.getElementById("st-alive").textContent = mode;
-    document.getElementById("st-rtt").textContent = st.rttMs ? (st.rttMs + " ms") : "-- ms";
-    document.getElementById("st-duty").textContent = Number(st.photonDutyPct || 0).toFixed(2) + "%";
-    document.getElementById("st-heals").textContent = st.eccHeals || 0;
-    document.getElementById("st-kills").textContent = st.killsSurvived || 0;
-    document.getElementById("st-viewers").textContent = st.viewers || 0;
-
-    renderCosmic(st);
-    renderScope(st);
-    renderWorkspace(st);
-    renderDirectoryRows(st);
-
-    var lapStr = String(st.lap || 0);
-    while (lapStr.length < 7) lapStr = "0" + lapStr;
-    document.getElementById("lap-odometer").textContent = lapStr;
-
-    var hitStr = String(st.visitorHits || 0);
-    while (hitStr.length < 7) hitStr = "0" + hitStr;
-    document.getElementById("hit-odometer").textContent = hitStr;
-
-    if (st.guestbookEntries && st.guestbookEntries.length) {
-      var glines = [];
-      for (var g = 0; g < st.guestbookEntries.length; g++) {
-        var e = st.guestbookEntries[g];
-        var traveled = Math.max(0, (st.lap || 0) - (e.lapSigned || 0)) * LAP_KM;
-        glines.push("[lap #" + e.lapSigned + " | " + fmtKm(traveled) + "] " + e.name + ": " + e.msg);
-      }
-      document.getElementById("gb-list").textContent = glines.join("\n");
-    }
-
-    var baseNames = ["Iowa (Home)", "Frankfurt", "Tokyo", "Sydney"];
-    for (var n = 0; n < 4; n++) {
-      var v = (st.nodeVersions && st.nodeVersions[n]) || 1;
-      document.getElementById("lbl-" + n).textContent = v > 1 ? (baseNames[n] + " v" + v) : baseNames[n];
-    }
-
-    if (st.recentLogs && st.recentLogs.length) {
-      var lines = [];
-      for (var j = 0; j < Math.min(st.recentLogs.length, 15); j++) {
-        var l = st.recentLogs[j];
-        lines.push("[" + new Date(l.ts).toLocaleTimeString() + "] " + l.text);
-      }
-      document.getElementById("logbox").textContent = lines.join("\n");
-    }
-
-    if (!slowMode) {
-      statusLine.textContent = st.alive
-        ? ("Inspecting " + selectedAddr + " = " + selectedValue() + " (lap #" + st.lap + ", " + st.rttMs + " ms RTT)")
-        : "Waiting for live planetary heartbeat...";
-    }
-  }
-
-  document.getElementById("mem-tbody").addEventListener("click", function (e) {
-    var target = e.target;
-    if (!target || !target.classList || !target.classList.contains("cell-pick")) return;
-    e.preventDefault();
-    if (slowMode) return;
-    selectedAddr = target.getAttribute("data-addr");
-    selectedKey = target.getAttribute("data-key");
-    statusLine.textContent = "Selected " + selectedAddr + " = " + selectedValue() + ". Press Follow to trace one lap.";
-  });
-
-  btn.addEventListener("click", function () {
-    if (slowMode) return;
-    slowMode = true;
-    btn.disabled = true;
-    statusLine.textContent = "CPU stalled waiting for " + selectedAddr + " to circle Earth...";
-    var start = performance.now();
-
-    function stepSlow(now) {
-      var p = Math.min((now - start) / 6000, 1);
-      var hop = Math.min(Math.floor(p * 4), 3);
-      var hp = p === 1 ? 1 : (p * 4 - hop);
-      setHopText(hop);
-      moveEl(pkt, routes[hop].getPointAtLength(lens[hop] * hp));
-      if (p < 1) {
-        requestAnimationFrame(stepSlow);
-      } else {
-        slowMode = false;
-        btn.disabled = false;
-        setHopText(0);
-        statusLine.textContent = "Read complete: " + selectedAddr + " -> " + selectedValue() + " (real RTT: " + (state.rttMs || "--") + " ms)";
-      }
-    }
-    requestAnimationFrame(stepSlow);
-  });
-
-  function stepLive(now) {
-    if (!slowMode && state.alive) {
-      var legMs = Math.max(80, (state.rttMs || 320) / 4);
-      var t = Math.min((now - liveHopAt) / legMs, 1);
-      moveEl(pkt, routes[liveHop].getPointAtLength(lens[liveHop] * t));
-    }
-    if (gbLaunchAt > 0) {
-      var gp = (now - gbLaunchAt) / Math.max(330, state.rttMs || 330);
-      if (gp >= 1) {
-        gbLaunchAt = 0;
-        gbPkt.setAttribute("cx", -20);
-        gbPkt.setAttribute("cy", -20);
-      } else {
-        moveEl(gbPkt, pointOnOrbit(gp));
-      }
-    }
-    if (state.workspace && state.workspace.active) {
-      var tc = Math.min(16, Math.max(1, state.workspace.totalChunks || 1));
-      var rtt = Math.max(250, state.rttMs || 330);
-      var base = (now % rtt) / rtt;
-      var html = "";
-      for (var c = 0; c < tc; c++) {
-        var pt = pointOnOrbit(base + c / tc);
-        html += "<circle class=\"wspkt\" cx=\"" + pt.x.toFixed(1) + "\" cy=\"" + pt.y.toFixed(1) + "\" r=\"4\"/>";
-      }
-      wsBlipsEl.innerHTML = html;
-    }
-    requestAnimationFrame(stepLive);
-  }
-  requestAnimationFrame(stepLive);
-
-  document.getElementById("gb-form").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var nameEl = document.getElementById("gb-name");
-    var msgEl = document.getElementById("gb-msg");
-    var stEl = document.getElementById("gb-status");
-    var gbBtn = document.getElementById("gb-btn");
-    gbBtn.disabled = true;
-    gbLaunchAt = performance.now();
-    stEl.textContent = "launching signature around Earth on Ring 3...";
-
-    var xhr = new XMLHttpRequest();
-    xhr.open("POST", "/guestbook", true);
-    xhr.setRequestHeader("Content-Type", "application/json");
-    xhr.onreadystatechange = function () {
-      if (xhr.readyState !== 4) return;
-      gbBtn.disabled = false;
-      if (xhr.status === 200) {
-        var waitMs = xhr.getResponseHeader("X-WWRAM-Wait-Ms") || "?";
-        stEl.textContent = "orbiting on Ring 3 (wait " + waitMs + " ms, 40,075 km/lap)";
-        msgEl.value = "";
-      } else {
-        stEl.textContent = "rejected (" + xhr.status + ")";
-      }
-    };
-    xhr.send(JSON.stringify({ name: nameEl.value, msg: msgEl.value }));
-  });
-
-  if (window.EventSource) {
-    var es = new EventSource("/events");
-    es.addEventListener("snapshot", function (e) { renderState(JSON.parse(e.data)); });
-    es.addEventListener("batch", function (e) {
-      var arr = JSON.parse(e.data);
-      for (var m = 0; m < arr.length; m++) {
-        if (arr[m].t === "hb") { liveHop = 0; liveHopAt = performance.now(); if (!slowMode) setHopText(0); }
-        else if (arr[m].t === "hop" || arr[m].t === "ota") { liveHop = (arr[m].f || 0) % 4; liveHopAt = performance.now(); if (!slowMode) setHopText(liveHop); }
+  if(window.EventSource){
+    let es=new EventSource("/events");
+    es.addEventListener("snapshot",e=>renderState(JSON.parse(e.data)));
+    es.addEventListener("batch",e=>{
+      for(let m of JSON.parse(e.data)){
+        if(m.t=="hb"){liveHop=0;liveAt=performance.now();if(!slow)setHop(0)}
+        else if(m.t=="hop"||m.t=="ota"){liveHop=(m.f||0)%4;liveAt=performance.now();if(!slow)setHop(liveHop)}
       }
     });
   }

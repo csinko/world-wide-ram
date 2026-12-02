@@ -11,9 +11,10 @@ import path from "node:path";
 import vm from "node:vm";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const playHtml = fs.readFileSync(path.join(root, "mission-control/play.html"), "utf8");
-const m = playHtml.match(/<script id="orb-engine"[^>]*>([\s\S]*?)<\/script>/);
-assert(m, "missing #orb-engine script block in play.html");
+const playPath = process.argv[2] || path.join(root, "mission-control/play.html");
+const playHtml = fs.readFileSync(playPath, "utf8");
+const m = playHtml.match(/<script id="?e"?[^>]*>([\s\S]*?)<\/script>/);
+assert(m, "missing #e script block in play.html");
 
 const sandbox = { globalThis: {} };
 sandbox.window = sandbox;

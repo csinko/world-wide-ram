@@ -38,9 +38,17 @@ hot_swap_web() {
   if command -v mandoc >/dev/null 2>&1; then
     mandoc -Tascii -O width=76 man/orbit.1 | col -bx > man/orbit.1.txt
   fi
+  local stage
+  stage="$(mktemp -d)"
+  trap 'rm -rf "$stage"' RETURN
+  nix shell nixpkgs#esbuild nixpkgs#zopfli -c python3 scripts/pack-web.py "$stage"
   ./target/release/orbit abort --ring 2
   sleep 2
-  ./target/release/orbit publish-web --web-only --single-chamber
+  ./target/release/orbit publish-web --web-only --single-chamber \
+    --html "${stage}/index.html.gz" \
+    --play "${stage}/play.html.gz" \
+    --rfc "${stage}/RFC-0001.txt.gz" \
+    --man "${stage}/orbit.1.txt.gz"
   sleep 2
   CODE=$(curl -s -o /dev/null -w "%{http_code}" "${SITE_URL}/")
   echo "==> GET ${SITE_URL}/ -> HTTP ${CODE}"

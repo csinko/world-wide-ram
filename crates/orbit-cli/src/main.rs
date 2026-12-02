@@ -275,6 +275,17 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
 
 fn gzip_or_raw(path: &str) -> (Vec<u8>, bool) {
     let raw = fs::read(path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
+    if path.ends_with(".gz") && raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
+        return (raw, true);
+    }
+    if let Ok(out) = process::Command::new("zopfli")
+        .args(["--gzip", "--i30", "-c", path])
+        .output()
+    {
+        if out.status.success() && !out.stdout.is_empty() && out.stdout.len() < raw.len() {
+            return (out.stdout, true);
+        }
+    }
     if let Ok(out) = process::Command::new("gzip")
         .args(["-9", "-c", path])
         .output()
