@@ -6,7 +6,8 @@ pre,tt,textarea,code,.f{font:12.5px/1.45 "Courier New",Courier,monospace;font-va
 .box,.crt{padding:7px;margin-bottom:8px}.box{background:#dfdfdf;border:2px outset #fff}
 .crt{background:#001824;color:#b8e6e0;border:2px inset #fff}
 .hdr{display:flex;justify-content:space-between;align-items:center;color:#7ed9d0;margin-bottom:4px;font-size:12px}
-button,select{font:12px sans-serif;padding:2px 7px;background:#c0c0c0;border:2px outset #fff;cursor:pointer}
+button,select,label{font:12px sans-serif;padding:2px 7px;background:#c0c0c0;border:2px outset #fff;cursor:pointer}
+label{font:inherit;padding:0;background:0;border:0}
 button:active{border-style:inset}.kill{background:#a81818;color:#fff;font-weight:700}
 .edwrap{position:relative;height:360px;background:#001018;border:2px inset #fff;overflow:hidden}
 .gut,.ed{position:absolute;top:0;bottom:0;margin:0;box-sizing:border-box;white-space:pre;overflow:hidden}
@@ -14,34 +15,34 @@ button:active{border-style:inset}.kill{background:#a81818;color:#fff;font-weight
 .ed{left:32px;right:0;padding:8px 16px 24px 8px;border:0;tab-size:2;word-wrap:normal}
 #hi{pointer-events:none;color:#d8eceb}
 #src{background:transparent;color:transparent;caret-color:#fc3;resize:none;outline:none;overflow:auto}
-.kw{color:#3ef}.tr{color:#fc3}.ty{color:#6f9}.bi{color:#c9a6ff}.nm{color:#f96}.cm{color:#5e8d96}.el{display:inline-block;min-width:100%;background:rgba(255,48,48,.3)}
+.kw{color:#3ef}.tr{color:#fc3}.ty{color:#6f9}.bi{color:#c9a6ff}.nm{color:#f96}.cm{color:#5e8d96}
+.el,.ac{display:inline-block;min-width:100%}.el{background:rgba(255,48,48,.3)}.ac{background:rgba(51,238,255,.18)}
 .err,.ok{padding:5px 7px;white-space:pre-wrap;font-size:12px}.err{background:#3a0000;color:#faa;border:1px solid #f44}.ok{background:#002618;color:#6f6;border:1px solid #2b8a5a}
 .rb{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;margin:5px 0}
 .rc,.dis,.p,svg,.tlog{background:#000b10;border:1px solid #2b646e}
-.rc{text-align:center;padding:3px 0;font-size:11px}.rc.u{border-color:#3ef;color:#3ef}.rc.z{background:#083842;color:#fc3;font-weight:700}
-.dis,.tlog{color:#9de0d8;padding:5px;max-height:140px;overflow:auto;margin:5px 0 0;font-size:11.5px;white-space:pre}
-.dis{display:none}.p{display:inline-block;color:#6f6;padding:1px 6px;margin-right:4px;font-size:11.5px}
+.rc{text-align:center;padding:3px 0;font-size:11px;text-transform:uppercase}.rc.u{border-color:#3ef;color:#3ef}.rc.z{background:#083842;color:#fc3;font-weight:700}.rc.chg{background:#0c4d2b;border-color:#6f6;color:#fff;font-weight:700}
+.dis,.tlog{color:#9de0d8;padding:5px;max-height:82px;overflow:auto;margin:4px 0 0;font-size:11.5px;white-space:pre}
+.dis{display:none;max-height:140px}.p{display:inline-block;color:#6f6;padding:1px 6px;margin-right:4px;font-size:11.5px}
 .inp{width:100%;box-sizing:border-box;background:#001018;color:#d8eceb;border:2px inset #fff;padding:5px;resize:vertical}
-.ref{font-size:11.5px;color:#9de0d8;margin-top:5px;line-height:1.45}
-.ref b{color:#fc3}
-svg{display:block;width:100%}
+.ref{font-size:11.5px;color:#9de0d8;margin-top:5px}.ref b{color:#fc3}
+.lbl{font-size:11px;color:#7ed9d0}svg{display:block;width:100%}
 </style></head><body>
 <p><tt>WORLD WIDE RAM | <a href="/">&larr; Live Observatory</a> | <a href="/RFC-0001.txt">RFC-0001</a> | <a href="/orbit.1">orbit(1)</a></tt></p><hr>
 <h1><tt>.orb</tt> Compiler &amp; Planetary Simulator</h1>
-<p>This entire IDE (compiler, physics checker, <tt>.orbc</tt> disassembler, 64-bit VM) orbits Earth in <b>Ring 2</b> (0 B disk). Edit live, watch stripes carry <tt>@reg</tt> around 4 continents, and smash <b>KILL -9 ALU</b> mid-flight.</p>
+<p>This entire IDE (compiler, checker, disassembler, 64-bit VM) orbits Earth in <b>Ring 2</b> (0 B disk). Watch stripes carry <tt>@reg</tt> across 4 continents and smash <b>KILL -9 ALU</b> mid-flight.</p>
 
 <div class=box>
   <b>Example:</b>
   <select id=ps>
-    <option>1. Starter: 2-Lap Max &amp; Sum</option>
-    <option>2. AoC Day 1: Top-3 (@reg [u8; 12])</option>
-    <option>3. 2D u8 ASCII Grid Scanner</option>
-    <option>4. In-Orbit Shell Sort</option>
-    <option>5. Error: Local RAM (E009)</option>
-    <option>6. Error: @reg Overflow (E042)</option>
+    <option>1. Starter: 2-Lap Max &amp; Sum
+    <option>2. AoC Day 1: Top-3 (@reg [u8; 12])
+    <option>3. 2D u8 ASCII Grid
+    <option>4. In-Orbit Shell Sort
+    <option>5. Error: Local RAM (E009)
+    <option>6. Error: @reg Overflow (E042)
   </select>
   <b>Input:</b> <select id=fm><option>ints<option>ascii</select>
-  <b>Speed:</b> <select id=sp><option value=333>333ms<option value=70>70ms<option value=650>650ms</select>
+  <b>Speed:</b> <select id=sp><option value=1800>Slow (1.8s)<option value=3500>Walk (3.5s)<option value=6000>Crawl (6s)<option value=333>Real (333ms)<option value=90>Fast (90ms)</select>
   <button id=br><b>Run Orbit</b></button>
   <button id=bs>Step Lap</button>
   <button id=bx>Reset</button>
@@ -50,48 +51,47 @@ svg{display:block;width:100%}
 
 <div class=row>
   <div class=col>
-    <div class=crt style="padding:6px">
-      <div class="hdr f"><span>EDITOR (<tt>.orb</tt> v0.5.0)</span><span id=ec>live check</span></div>
+    <div class=crt>
+      <div class="hdr f"><span>EDITOR (<tt>.orb</tt> v0.5.0)</span><span id=ec></span></div>
       <div class=edwrap>
         <pre id=gut class="gut f"></pre>
-        <pre id=hi class="ed f" aria-hidden=true></pre>
-        <textarea id=src class="ed f" spellcheck=false autocomplete=off autocorrect=off autocapitalize=off></textarea>
+        <pre id=hi class="ed f"></pre>
+        <textarea id=src class="ed f" spellcheck=false></textarea>
       </div>
       <div class="ref f">
-        <b>Tiers:</b> @reg (16 B L1) · @ocean ring (2 MB L3) &nbsp;|&nbsp;
-        <b>Packet:</b> pkt[i], pkt.len, pkt.idx, pkt.is_last, pkt.total_chunks<br>
-        <b>Ops:</b> +, -, *, /, %, &amp;, |, ^, &lt;&lt;, &gt;&gt;, &gt;&gt;&gt;, &amp;&amp;, ||, abs/min/max, sort_chunk(), swap_pkt(a,b), commit_star(day,val)
+        <b>Tiers:</b> @reg (16 B) · @ocean ring (2 MB) | <b>Packet:</b> pkt[i], pkt.len, pkt.idx, pkt.is_last, pkt.total_chunks<br>
+        <b>Ops:</b> +-*/% &amp;|^ &lt;&lt; &gt;&gt; &gt;&gt;&gt; &amp;&amp; || abs/min/max sort_chunk() swap_pkt(a,b) commit_star(d,v)
       </div>
     </div>
-    <div class=crt style="padding:6px">
-      <div class="hdr f"><span>PUZZLE INPUT <span id=ii></span></span><span>(split across Ring 1 stripes)</span></div>
+    <div class=crt>
+      <div class="hdr f"><span>PUZZLE INPUT <span id=ii></span></span><span>(Ring 1 stripes)</span></div>
       <textarea id=inp class="inp f" rows=3 spellcheck=false></textarea>
     </div>
   </div>
 
   <div class=col>
     <div class=crt>
-      <div class="hdr f"><span id=ss>ALU READY</span><span id=st style=color:#fc3;font-weight:700></span></div>
+      <div class="hdr f"><span id=ss>ALU READY</span><b id=st style=color:#fc3></b></div>
       <svg viewBox="0 0 420 128">
         <ellipse cx=210 cy=64 rx=170 ry=44 fill=none stroke=#356e78 stroke-dasharray=4 />
         <circle id=n0 cx=40 cy=64 r=8 fill=#fc3 />
-        <g fill=#fff><circle cx=210 cy=20 r=5 /><circle cx=380 cy=64 r=5 /><circle cx=210 cy=108 r=5 /></g>
+        <g fill=#fff><circle id=n1 cx=210 cy=20 r=5 /><circle id=n2 cx=380 cy=64 r=5 /><circle id=n3 cx=210 cy=108 r=5 /></g>
         <g class=f fill=#b8e6e0><text x=52 y=68 fill=#fc3>IOWA ALU</text><text x=178 y=12>FRANKFURT</text><text x=334 y=68>TOKYO</text><text x=188 y=124>SYDNEY</text></g>
         <g id=sd></g>
       </svg>
       <div class=f style="margin:5px 0"><span class=p id=ml></span><span class=p id=mc></span><span class=p id=ms></span><span class=p id=mk></span></div>
-      <div class=f style="font-size:11px;color:#7ed9d0">16-BYTE @reg L1 HEADER (RIDES INSIDE EVERY STRIPE):</div>
+      <div class="lbl f">@reg 16 B L1 HEADER (IN EVERY STRIPE):</div>
       <div class="rb f" id=rb></div>
-      <div id=rl class=f style="font-size:11.5px;color:#d8eceb"></div>
-      <div class=f style="font-size:11px;color:#7ed9d0;margin-top:6px">ORBITING RING 1 CHUNKS (LIVE PAYLOAD):</div>
-      <pre id=ck class=tlog style="max-height:76px;margin-top:2px"></pre>
+      <div id=rl class="ref f"></div>
+      <div class="lbl f" style=margin-top:6px>RING 1 CHUNKS (LIVE PAYLOAD):</div>
+      <pre id=ck class=tlog></pre>
     </div>
 
     <div class=crt>
-      <div class="hdr f"><span>PHYSICS CHECKER &amp; COMPILER</span><label style=cursor:pointer><input type=checkbox id=cd> .orbc disasm</label></div>
+      <div class="hdr f"><span>PHYSICS CHECKER &amp; COMPILER</span><label><input type=checkbox id=cd> .orbc disasm</label></div>
       <div id=rp class="ok f"></div>
       <pre id=da class=dis></pre>
-      <pre id=tl class=tlog style="max-height:80px"></pre>
+      <pre id=tl class=tlog></pre>
     </div>
   </div>
 </div>
@@ -136,7 +136,7 @@ function compileSource(src){
   }
   T.push(["$",0,l]);
 
-  let p=0,er=[],rb=0,gb=0,ob=0,rs=[],rm={},rg=[],ir=new Uint8Array(16),c=[],lc={},ln=0,lp=[],
+  let p=0,er=[],rb=0,gb=0,ob=0,rs=[],rm={},rg=[],pm={},ir=new Uint8Array(16),c=[],lc={},ln=0,lp=[],
   pe=(n,ln0,m)=>er.push(E(n,ln0,m)),
   pk=()=>T[p<T.length?p:T.length-1],K=()=>pk()[0],bp=()=>T[p<T.length-1?p++:p],
   ex=k=>K()==k?bp():fail(10,pk()[2],`expected '${k}'`),
@@ -151,7 +151,7 @@ function compileSource(src){
   chkR=(f,arr,ln0)=>{
     if(!(f in rm))return pe(51,ln0,`unknown @reg.${f}`),0;
     let s=rs[rm[f]];
-    return arr&&!s[5]?(pe(56,ln0,`@reg.${f} is scalar`),0):!arr&&s[5]?(pe(55,ln0,`@reg.${f} is an array; use @reg.${f}[i]`),0):s;
+    return arr&&!s[5]?(pe(56,ln0,`@reg.${f} is scalar`),0):!arr&&s[5]?(pe(55,ln0,`use @reg.${f}[i]`),0):s;
   },
   eP=(d=0)=>{if(d==9)return un();let a=eP(d+1);while(PR[d].includes(K()))a=["B",bp()[0],a,eP(d+1)];return a},
   un=()=>{
@@ -241,7 +241,7 @@ function compileSource(src){
       em(29,ls>>8,ls);pf(xp);pf(cx.b);
     }else if(k=="break"||k=="continue"){
       bp();ex(";");
-      if(!lp.length)pe(54,ln0,`'${k}' only valid inside 'while'`);
+      if(!lp.length)pe(54,ln0,`'${k}' outside while`);
       else if(k=="break"){em(29);lp[lp.length-1].b.push(u16())}
       else{let t=lp[lp.length-1].c;em(29,t>>8,t)}
     }else if(k=="commit_star"||k=="swap_pkt"){
@@ -266,9 +266,9 @@ function compileSource(src){
         let ini=0n;if(K()=="="){bp();let ng=K()=="-"&&bp(),it=bp();if(it[0]!="N")fail(14,ln0,"integer init required");ini=ng?I(-it[1]):it[1]}
         if(K()==";")bp();
         let tv=TY[t],sz=M.abs(tv),sg=tv<0?1:0,tot=sz*len;
-        if(tr!="reg")pe(40,ln0,`'reg ${n}' belongs in @reg`);
+        if(tr!="reg")pe(40,ln0,`${n} needs @reg`);
         else if(n in rm)pe(41,ln0,`duplicate @reg '${n}'`);
-        else if(rb+tot>16)pe(42,ln0,`@reg overflow: ${rb+tot} B requested (max 16 B). Move '${n}' to @ocean.`);
+        else if(rb+tot>16)pe(42,ln0,`@reg overflow: ${rb+tot}/16 B; move '${n}' to @ocean`);
         else{
           rm[n]=rs.length;rs.push([n,t,rb,sz,len,ia,sg]);
           for(let q=0;q<len;q++)wR(ir,rb+q*sz,sz,ini);rb+=tot;
@@ -277,31 +277,31 @@ function compileSource(src){
         bp();let n=id();ex(":");ex("[");let t=ty();ex(";");let lt=bp();if(lt[0]!="N"||lt[1]<=0n)fail(15,ln0,"positive length required");
         ex("]");if(K()==";")bp();
         let len=N(lt[1]),tot=M.abs(TY[t])*len;
-        if(tr=="reg")pe(43,ln0,`ring '${n}' cannot live in @reg (max 16 B)`);
-        else if(tr=="regional"){if((gb+=tot)>TM.regional)pe(44,ln0,"@regional overflow (>48 KB)")}
-        else if((ob+=tot)>TM.ocean)pe(45,ln0,"@ocean overflow (>2 MB)");
+        if(tr=="reg")pe(43,ln0,`ring '${n}' cannot use @reg`);
+        else if(tr=="regional"){if((gb+=tot)>TM.regional)pe(44,ln0,"@regional >48 KB")}
+        else if((ob+=tot)>TM.ocean)pe(45,ln0,"@ocean >2 MB");
         rg.push(t);
-      }else fail(16,ln0,"expected 'reg' or 'ring'");
+      }else fail(16,ln0,"expected reg/ring");
     }else if(k=="var"||k=="let"){
       bp();let n=id();while(!";$@reg@regional@oceanpass".includes(K()))bp();if(K()==";")bp();
-      pe(9,ln0,`local RAM is forbidden: '${n}' would die on kill -9. Annotate with @reg or @ocean.`);
+      pe(9,ln0,`no local RAM: '${n}' dies on kill -9; use @reg or @ocean`);
     }else if(k=="pass"){
-      bp();id();lc={};ln=0;
+      bp();let pn=id();lc={};ln=0;
       let wf=cf(K()=="when"?(bp(),eP()):["N",1n],ln0);
       if(wf[0]=="N"&&!wf[1]){let save=c.length;blk();c.length=save}
-      else if(wf[0]=="N"){blk();em(34)}
-      else{let sp=[];jF(wf,sp);blk();em(34);pf(sp)}
+      else if(wf[0]=="N"){blk();em(34);pm[c.length-1]=[pn,ln0]}
+      else{let sp=[];jF(wf,sp);blk();em(34);pm[c.length-1]=[pn,ln0];pf(sp)}
     }else fail(13,ln0,`unexpected '${k}'`);
   }
   if(er.length)throw er;
   em(34);
-  if(c.length>960)fail(90,0,`bytecode ${c.length} B exceeds 960 B page limit`);
+  if(c.length>960)fail(90,0,`.orbc ${c.length}/960 B limit`);
   let primaryTy=rg[0]||"i64",elemBytes=M.abs(TY[primaryTy]);
-  return{img:{initRegs:ir,code:new Uint8Array(c)},rep:{regBytes:rb,regSlots:rs,primaryTy},elemBytes,maxPerStripe:M.max(1,M.min(2048,M.floor((2048-43-c.length)/elemBytes)))};
+  return{img:{initRegs:ir,code:new Uint8Array(c)},rep:{rb,rs,primaryTy,pm},eb:elemBytes,maxPerStripe:M.max(1,M.min(2048,M.floor((2048-43-c.length)/elemBytes)))};
 }
 
 function executeChunk(c,r,el,pi,tc,et){
-  let st=Array(64).fill(0n),sp=0,lc=Array(32).fill(0n),pc=0,steps=0,star=0,T=M.max(1,tc),L=el.length,
+  let st=[],sp=0,lc=Array(32).fill(0n),pc=0,steps=0,star=0,hp=-1,T=M.max(1,tc),L=el.length,
   ps=v=>{if(sp<64)st[sp++]=v},pp=()=>sp?st[--sp]:0n,u2=()=>(c[pc++]<<8)|c[pc++],inb=(x,n)=>x>=0n&&x<B(n);
   while(pc<c.length&&steps<1e5){
     steps++;let o=c[pc++];
@@ -328,10 +328,10 @@ function executeChunk(c,r,el,pi,tc,et){
     else if(o==31){let v=pp(),d=N(pp());if(d>=1&&d<=25)star=[d,v]}
     else if(o==32){for(let g=L>>1;g>0;g>>=1)for(let i=g;i<L;i++){let t=el[i],j=i;while(j>=g&&el[j-g]>t){el[j]=el[j-g];j-=g}el[j]=t}}
     else if(o==33){let b=pp(),a=pp();if(inb(a,L)&&inb(b,L)){let i=N(a),j=N(b);[el[i],el[j]]=[el[j],el[i]]}}
-    else if(o==34)break;
+    else if(o==34){hp=pc-1;break}
     else{let b=pp(),a=pp();ps(evB(o,a,b))}
   }
-  return{steps,star};
+  return{steps,star,hp};
 }
 
 function disassemble(c){
@@ -342,8 +342,8 @@ function disassemble(c){
 
 R.__ORBIT_PLAY={compileSource,executeChunk,disassemble,normElem:norm,readReg:rR};
 
-if(typeof document!="undefined"){
-  const $=i=>document.getElementById(i),T=(i,v)=>$(i).textContent=v,
+if(R.document){
+  const $=i=>document.getElementById(i),T=(i,v)=>$(i).textContent=v,Z=()=>new Uint8Array(16),
   esc=s=>s.replace(/[&<>]/g,c=>c=="&"?"&amp;":c=="<"?"&lt;":"&gt;"),
   P=[
     ["ints","10 25 4 99 12 38 7 50 15 64",`// Starter: 2-lap pipeline using 16 B @reg (no local RAM!)
@@ -475,43 +475,45 @@ pass NOOP when true {
 pass NOOP when true {}`]
   ];
 
-  let sCode,sTy,sSlots,sch,srg,slap=0,ssteps=0,sstar=0,sdone=0,tm,pid=1001,kills=0,at=0,errLine=0,logs=[],deb;
-  const stop=()=>{clearInterval(tm);tm=0},
-  log=s=>{logs.unshift(s);if(logs.length>20)logs.pop();T("tl",logs.join("\n"))},
+  let sCode,sTy,sSlots,sPass={},sch,srg,prg=Z(),slap=0,ssteps=0,sstar=0,sdone=0,run=0,lastT=0,pid=1001,kills=0,at=0,errLine=0,actLine=0,logs=[],deb;
+  const H=["IOWA","FRANKFURT","TOKYO","SYDNEY"],
+  lg=()=>at*4&3,hop=()=>{let i=lg();return H[i]+" -> "+H[(i+1)&3]},
+  stop=(l="Run Orbit")=>{run=0;$("br").innerHTML=`<b>${l}</b>`},
+  log=s=>{logs.unshift(s);if(logs.length>24)logs.pop();T("tl",logs.join("\n"))},
   pIn=(r,f,t)=>f=="ascii"?[...r].map(c=>norm(t,B(c.charCodeAt(0)&255))):(r.match(/-?\d+/g)||[]).map(x=>norm(t,B(x))),
-  HRE=new RegExp(`(\\/\\/.*)|(@\\w+)|\\b(${KWS.replace(/ /g,"|")})\\b|\\b(${Object.keys(TY).join("|")})\\b|\\b(pkt|abs|min|max)\\b|\\b(0[xX][0-9a-fA-F_]+|0[bB][01_]+|\\d[\\d_]*)\\b`,"g"),
+  HRE=new RegExp(`(\\/\\/.*)|(@\\w+)|\\b(${KWS.replace(/ /g,"|")})\\b|\\b(${Object.keys(TY).join("|")})\\b|\\b(pkt|abs|min|max)\\b|\\b(0[xX][\\da-fA-F_]+|0[bB][01_]+|\\d[\\d_]*)\\b`,"g"),
   CL=["cm","tr","kw","ty","bi","nm"],
   sched=()=>{clearTimeout(deb);deb=setTimeout(comp,250)},
   paint=()=>{
     let lines=$("src").value.split("\n"),gn=[],hl=[];
     for(let i=0;i<lines.length;i++){
       let ln=i+1,h=esc(lines[i]).replace(HRE,(m,...g)=>{for(let j=0;j<6;j++)if(g[j])return`<span class=${CL[j]}>${g[j]}</span>`;return m});
-      gn.push(ln==errLine?`<b style=color:#f66>${ln}</b>`:ln);
-      hl.push(ln==errLine?`<span class=el>${h||" "}</span>`:h);
+      gn.push(ln==errLine?`<b style=color:#f66>${ln}</b>`:ln==actLine?`<b style=color:#3ef>${ln}</b>`:ln);
+      hl.push(ln==errLine?`<span class=el>${h||" "}</span>`:ln==actLine?`<span class=ac>${h||" "}</span>`:h);
     }
     $("gut").innerHTML=gn.join("\n")+"\n";
     $("hi").innerHTML=hl.join("\n")+"\n";
   },
-  syncScroll=()=>{$("hi").scrollTop=$("gut").scrollTop=$("src").scrollTop;$("hi").scrollLeft=$("src").scrollLeft},
+  snap=(rg,sl)=>sl.map(([nm,,o,sz,ln,ia,sg])=>{let v=[];for(let q=0;q<ln;q++)v.push(rR(rg,o+q*sz,sz,sg));return[nm,ia,v]}),
   rReg=(rg,sl)=>{
-    let ow=Array(16).fill(0),h="",lg=[];
+    let ow=[],h="";
     sl.forEach(([nm,,o,sz,ln])=>{for(let b=0;b<sz*ln;b++)ow[o+b]=nm});
-    for(let j=0;j<16;j++)h+=`<div class="rc${ow[j]?" u":""}${rg[j]?" z":""}" title="${ow[j]||"free"} (byte ${j})">${pad(rg[j].toString(16).toUpperCase(),2)}</div>`;
+    for(let j=0;j<16;j++){
+      let ch=slap&&rg[j]!=prg[j];
+      h+=`<div class="rc${ow[j]?" u":""}${rg[j]?" z":""}${ch?" chg":""}" title="${ow[j]||"free"} [${j}]">${pad(rg[j].toString(16),2)}</div>`;
+    }
     $("rb").innerHTML=h;
-    sl.forEach(([nm,,o,sz,ln,ia,sg])=>{
-      let vs=[];for(let q=0;q<ln;q++)vs.push(rR(rg,o+q*sz,sz,sg));
-      lg.push(ia?`${nm}=[${vs}]`:`${nm}=${vs[0]}`);
-    });
-    T("rl",lg.join("  "));
+    T("rl",snap(rg,sl).map(([nm,ia,vs])=>ia?`${nm}=[${vs}]`:`${nm}=${vs[0]}`).join("  "));
   },
-  rChunks=()=>{
-    if(!sCode){T("ck","(no active chunks)");return}
-    T("ck",sch.slice(0,6).map((ch,i)=>`chunk ${i}: [${ch.slice(0,14).join(", ")}${ch.length>14?", ... ("+ch.length+")":""}]`).join("\n"));
-  },
+  rChunks=()=>T("ck",sCode?sch.slice(0,6).map((ch,i)=>`chunk ${i}: [${ch.slice(0,14).join(", ")}${ch.length>14?", ... ("+ch.length+")":""}]`).join("\n"):"(no chunks)"),
   rDot=()=>{
-    let h="",n=sCode?M.min(12,sch.length):0;
-    for(let i=0;i<n;i++){let a=(at+i/n)*6.283;h+=`<circle cx=${(210-M.cos(a)*170).toFixed(1)} cy=${(64-M.sin(a)*44).toFixed(1)} r=4.5 fill=#3ef />`}
+    let h="",n=sCode?M.min(12,sch.length):0,l=lg();
+    for(let i=0;i<n;i++){
+      let a=(at-i*.035+1)%1*6.283;
+      h+=`<circle cx=${(210-M.cos(a)*170).toFixed(1)} cy=${(64-M.sin(a)*44).toFixed(1)} r=${i?3.5:5} fill=${i?"#3ef":"#6f6"} />`;
+    }
     $("sd").innerHTML=h;
+    for(let k=1;k<=3;k++)$("n"+k).style.fill=run&&l==k?"#3ef":"#fff";
   },
   hud=()=>{
     if(!sCode)return;
@@ -520,82 +522,95 @@ pass NOOP when true {}`]
     rReg(srg,sSlots);rChunks();rDot();
   },
   comp=()=>{
-    stop();errLine=0;
+    stop();errLine=actLine=0;
     try{
-      let {img:{initRegs,code},rep:{regBytes,regSlots,primaryTy},elemBytes,maxPerStripe}=compileSource($("src").value),
+      let {img:{initRegs,code},rep:{rb,rs,primaryTy,pm},eb,maxPerStripe}=compileSource($("src").value),
       fm=$("fm").value,el=pIn($("inp").value,fm,primaryTy),ch=[];
       for(let i=0;i<el.length;i+=maxPerStripe)ch.push(el.slice(i,i+maxPerStripe));
       if(!ch.length)ch.push([]);
-      sCode=code;sTy=primaryTy;sSlots=regSlots;sch=ch;srg=new Uint8Array(initRegs);slap=ssteps=sstar=sdone=0;
+      sCode=code;sTy=primaryTy;sSlots=rs;sPass=pm;sch=ch;srg=initRegs.slice();prg=initRegs.slice();
+      slap=ssteps=sstar=sdone=at=0;
       $("rp").className="ok f";
-      T("rp",`check ok (kill -9 safe) | @reg ${regBytes}/16 B | .orbc ${code.length}/960 B\nwire: ${primaryTy} (${elemBytes} B/elem, <=${maxPerStripe}/stripe) -> ${ch.length} stripe(s)`);
+      T("rp",`ok (kill -9 safe) | @reg ${rb}/16 B | .orbc ${code.length}/960 B\n${primaryTy} (${eb} B/elem, <=${maxPerStripe}/stripe) -> ${ch.length} stripe(s)`);
       T("da",disassemble(code));T("ii",`(${el.length} ${fm})`);T("ec",`ok · ${code.length} B`);
-      T("ss",`STAGED ON RING 1 (PID ${pid}, 0 B RAM)`);logs=[];log(`compiled ${code.length} B .orbc across ${ch.length} stripe(s)`);
+      T("ss",`STAGED ON RING 1 (PID ${pid}, 0 B RAM)`);logs=[];log(`compiled ${code.length} B .orbc (${ch.length} stripe)`);
       paint();hud();return 1;
     }catch(e){
       sCode=0;let list=Array.isArray(e)?e:[e];errLine=list[0]&&list[0].line||0;
       $("rp").className="err f";T("rp",list.map(String).join("\n"));
       T("da","");T("ec",list[0]&&list[0].code||"error");
-      rReg(new Uint8Array(16),[]);rChunks();rDot();T("ss","REJECTED BY PHYSICS CHECKER");T("st","");
+      rReg(Z(),[]);rChunks();rDot();T("ss","REJECTED BY PHYSICS CHECKER");T("st","");
       paint();return 0;
     }
   },
   step=()=>{
-    if(!sCode&&!comp())return;if(sdone)return;slap++;
-    let lapSteps=0;
+    if(!sCode&&!comp())return;if(sdone)return;
+    prg=srg.slice();
+    let before=snap(srg,sSlots),lapSteps=0,pInfo=0;
+    slap++;
     for(let i=0;i<sch.length;i++){
       let o=executeChunk(sCode,srg,sch[i],i,sch.length,sTy);
       ssteps+=o.steps;lapSteps+=o.steps;
-      if(o.star){
-        sstar=o.star;sdone=1;
-        T("ss",`STAR #${sstar[0]} COMMITTED TO RING 0!`);
-        log(`[lap ${slap}] commit_star(${sstar[0]}, ${sstar[1]}) (${lapSteps} steps)`);
-        stop();break;
-      }
+      if(sPass[o.hp])pInfo=sPass[o.hp];
+      if(o.star){sstar=o.star;sdone=1;break}
     }
-    if(!sdone){
-      log(`[lap ${slap}] ${sch.length} chunk(s) circled Earth (${lapSteps} steps, phase=${srg[0]})`);
-      if(srg[0]>=254){sdone=1;stop();T("ss",`HALTED (phase=${srg[0]})`)}
+    let after=snap(srg,sSlots),diffs=[];
+    after.forEach(([nm,ia,av],i)=>{
+      let bv=before[i][2];
+      av.forEach((v,q)=>{if(v!==bv[q])diffs.push(`${ia?`${nm}[${q}]`:nm} ${bv[q]}->${v}`)});
+    });
+    actLine=pInfo?pInfo[1]:0;
+    let pn=pInfo?pInfo[0]:"IDLE",df=diffs.length?diffs.slice(0,4).join(", ")+(diffs.length>4?", ...":""):"no @reg change";
+    $("n0").style.fill="#6f6";setTimeout(()=>$("n0").style.fill="#fc3",220);
+    if(sstar){
+      stop();at=0;
+      T("ss",`STAR #${sstar[0]} COMMITTED TO RING 0!`);
+      log(`[lap ${slap}] ${pn} | ${df} -> STAR #${sstar[0]}=${sstar[1]} (${lapSteps} steps)`);
+    }else{
+      log(`[lap ${slap}] ${pn} | ${df} (${lapSteps} steps)`);
+      if(srg[0]>=254){sdone=1;stop();at=0;T("ss",`HALTED (phase=${srg[0]})`)}
+      else if(!run)T("ss",`LAP ${slap} (${pn}) — STEP OR RUN`);
     }
-    at=(at+.25)%1;hud();
+    paint();hud();
   },
   load=k=>{let[f,i,s]=P[k];$("fm").value=f;$("inp").value=i;$("src").value=s;comp()};
 
-  $("src").addEventListener("input",()=>{paint();sched()});
-  $("src").addEventListener("scroll",syncScroll);
-  $("src").addEventListener("keydown",ev=>{
+  $("src").oninput=()=>{paint();sched()};
+  $("src").onscroll=()=>{$("hi").scrollTop=$("gut").scrollTop=$("src").scrollTop;$("hi").scrollLeft=$("src").scrollLeft};
+  $("src").onkeydown=ev=>{
     let t=ev.target,s=t.selectionStart,en=t.selectionEnd;
     if(ev.key=="Tab"||ev.key=="Enter"){
       ev.preventDefault();
-      let ins="  ";
-      if(ev.key=="Enter"){
-        let ls=t.value.lastIndexOf("\n",s-1)+1,ind=(t.value.slice(ls,s).match(/^ */)||[""])[0];
-        ins="\n"+ind+(t.value[s-1]=="{"?"  ":"");
-      }
+      let ins=ev.key=="Tab"?"  ":"\n"+(t.value.slice(t.value.lastIndexOf("\n",s-1)+1,s).match(/^ */)||[""])[0]+(t.value[s-1]=="{"?"  ":"");
       t.value=t.value.slice(0,s)+ins+t.value.slice(en);
       t.selectionStart=t.selectionEnd=s+ins.length;paint();sched();
     }
-  });
-  $("inp").addEventListener("input",sched);
+  };
+  $("inp").oninput=sched;
   $("fm").onchange=comp;
   $("ps").onchange=function(){load(this.selectedIndex)};
   $("bx").onclick=comp;
-  $("bs").onclick=()=>{stop();step()};
+  $("bs").onclick=()=>{stop();at=0;step()};
   $("br").onclick=()=>{
-    if((!sCode||sdone)&&!comp())return;stop();
-    T("ss",`ORBITING EARTH (PID ${pid}, 0 B RAM)...`);
-    tm=setInterval(step,+$("sp").value||333);
+    if(run){stop("Resume");T("ss",`PAUSED (${hop()})`);rDot();return}
+    if((!sCode||sdone)&&!comp())return;
+    run=1;lastT=Date.now();$("br").innerHTML="<b>Pause</b>";
   };
-  $("sp").onchange=()=>{if(tm){stop();tm=setInterval(step,+$("sp").value||333)}};
   $("bk").onclick=()=>{
-    kills++;let old=pid;pid+=17+(M.random()*90|0);
+    kills++;let old=pid,h=hop();pid+=17+(M.random()*90|0);
     $("n0").style.fill="#f33";
-    T("ss",`SIGKILL #${kills}! PID ${old} DEAD -> BLANK PID ${pid} (0 BITS LOST)`);
-    log(`[lap ${slap}] SIGKILL PID ${old} -> respawned PID ${pid}; @reg survived in flight!`);
-    setTimeout(()=>$("n0").style.fill="#fc3",300);hud();
+    T("ss",`SIGKILL #${kills}! PID ${old} DEAD -> PID ${pid} (${h})`);
+    log(`[lap ${slap}] SIGKILL PID ${old} -> PID ${pid}; safe over ${h}`);
+    setTimeout(()=>$("n0").style.fill="#fc3",350);hud();
   };
   $("cd").onchange=function(){$("da").style.display=this.checked?"block":"none"};
-  setInterval(()=>{if(tm){at=(at+12/(+$("sp").value||333))%1;rDot()}},33);
+  setInterval(()=>{
+    if(!run)return;
+    let now=Date.now(),dt=now-lastT;lastT=now;
+    at+=dt/(+$("sp").value||1800);
+    if(at>=1){at%=1;step()}
+    if(run){T("ss",`LAP ${slap+1} · ${hop()} (PID ${pid})`);rDot()}
+  },33);
   load(0);
 }
 })(typeof window!="undefined"?window:globalThis);
