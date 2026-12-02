@@ -1,0 +1,50 @@
+// Advent of Code 2026 - Day 2, Part 2: Fulminating Farmland
+//
+// Uses v0.4.0 packed u8 @ocean ring + v0.5.0 @reg [u16; 6] array + v0.3.0 break.
+// Counts all 6 waypoint colors in 12 B of @reg across Ring 1 stripes, then
+// greedily drains the furthest remaining color (d = 6..1) in one planetary lap.
+
+@reg   reg phase: u8 = 0
+@reg   reg cnt:   [u16; 6] = 0
+@ocean ring prog: [u8; 262144]
+
+pass COUNT_AND_WALK when @reg.phase == 0 {
+  let i = 0;
+  while i < pkt.len {
+    let c = pkt[i];
+    if c == 114      { @reg.cnt[0] += 1; } // 'r'
+    else if c == 111 { @reg.cnt[1] += 1; } // 'o'
+    else if c == 121 { @reg.cnt[2] += 1; } // 'y'
+    else if c == 103 { @reg.cnt[3] += 1; } // 'g'
+    else if c == 98  { @reg.cnt[4] += 1; } // 'b'
+    else if c == 118 { @reg.cnt[5] += 1; } // 'v'
+    i += 1;
+  }
+
+  if pkt.is_last {
+    let cur = 0;
+    let dist = 0;
+    let done = 0;
+    while done == 0 {
+      let picked = 0;
+      let d = 6;
+      while d >= 1 {
+        let t = (cur + d) % 6;
+        let n = @reg.cnt[t];
+        if n > 0 {
+          dist += d + (n - 1) * 6;
+          @reg.cnt[t] = 0;
+          cur = t;
+          picked = 1;
+          break;
+        }
+        d -= 1;
+      }
+      if picked == 0 {
+        done = 1;
+      }
+    }
+    @reg.phase = 255;
+    commit_star(4, dist);
+  }
+}

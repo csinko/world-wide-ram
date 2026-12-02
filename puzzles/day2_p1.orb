@@ -1,0 +1,40 @@
+// Advent of Code 2026 - Day 2, Part 1: Fulminating Farmland
+//
+// Packed u8 @ocean ring (~1,850 ASCII waypoint instructions per Ring 1 stripe!).
+// Solves the entire robot walk in 1 single planetary lap (~340ms) using 10 B of @reg.
+//
+// Waypoint cycle (len 6): r(0) o(1) y(2) g(3) b(4) v(5), robot starts at r(0).
+
+@reg   reg phase: u8  = 0
+@reg   reg cur:   u8  = 0
+@reg   reg dist:  u64 = 0
+@ocean ring prog: [u8; 262144]
+
+pass WALK_WAYPOINTS when @reg.phase == 0 {
+  let cur = @reg.cur;
+  let dist = @reg.dist;
+  let i = 0;
+  while i < pkt.len {
+    let c = pkt[i];
+    let t = -1;
+    if c == 114 { t = 0; }      // 'r'
+    else if c == 111 { t = 1; } // 'o'
+    else if c == 121 { t = 2; } // 'y'
+    else if c == 103 { t = 3; } // 'g'
+    else if c == 98  { t = 4; } // 'b'
+    else if c == 118 { t = 5; } // 'v'
+
+    if t >= 0 {
+      dist += ((t - cur + 5) % 6) + 1;
+      cur = t;
+    }
+    i += 1;
+  }
+  @reg.cur = cur;
+  @reg.dist = dist;
+
+  if pkt.is_last {
+    @reg.phase = 255;
+    commit_star(3, dist);
+  }
+}
