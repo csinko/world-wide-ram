@@ -32,4 +32,5 @@ pub use rs::{encode_stripe, reconstruct_stripe, RsError, MAX_SHARDS};
 pub use web::{
     GuestbookEntry, GuestbookStripe, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_PLAY_HTML,
     ASSET_RFC, GUESTBOOK_MAX_ENTRIES, GUESTBOOK_MSG_MAX, GUESTBOOK_NAME_MAX, WEB_CHUNK_MAX_DATA,
+    WEB_ENC_BROTLI, WEB_ENC_GZIP, WEB_ENC_RAW,
 };

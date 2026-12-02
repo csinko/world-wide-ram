@@ -11,7 +11,7 @@ use orbit_proto::{
     CHAMBER_BIT, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, MAX_RS_DATA_SHARDS,
     MAX_RS_PARITY_SHARDS, MAX_RS_SHARD_LEN, OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR,
     OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT,
-    RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
+    RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA, WEB_ENC_BROTLI, WEB_ENC_GZIP, WEB_ENC_RAW,
 };
 use orbit_vm::{
     execute_chunk_typed, max_elems_per_stripe, pack_workspace_stripe_typed, ElemEncoding,
@@ -273,17 +273,20 @@ fn cmd_ignite(args: &[String], dotenv: &DotEnv) {
     );
 }
 
-fn gzip_or_raw(path: &str) -> (Vec<u8>, bool) {
+fn compress_or_raw(path: &str) -> (Vec<u8>, u8) {
     let raw = fs::read(path).unwrap_or_else(|e| panic!("failed to read {path}: {e}"));
+    if path.ends_with(".br") && !raw.is_empty() {
+        return (raw, WEB_ENC_BROTLI);
+    }
     if path.ends_with(".gz") && raw.len() >= 2 && raw[0] == 0x1f && raw[1] == 0x8b {
-        return (raw, true);
+        return (raw, WEB_ENC_GZIP);
     }
     if let Ok(out) = process::Command::new("zopfli")
         .args(["--gzip", "--i30", "-c", path])
         .output()
     {
         if out.status.success() && !out.stdout.is_empty() && out.stdout.len() < raw.len() {
-            return (out.stdout, true);
+            return (out.stdout, WEB_ENC_GZIP);
         }
     }
     if let Ok(out) = process::Command::new("gzip")
@@ -291,10 +294,10 @@ fn gzip_or_raw(path: &str) -> (Vec<u8>, bool) {
         .output()
     {
         if out.status.success() && !out.stdout.is_empty() && out.stdout.len() < raw.len() {
-            return (out.stdout, true);
+            return (out.stdout, WEB_ENC_GZIP);
         }
     }
-    (raw, false)
+    (raw, WEB_ENC_RAW)
 }
 
 fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
@@ -336,7 +339,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     for chamber in 0..chambers {
         let chamber_bit = chamber << 15;
         for (asset_id, path) in &assets {
-            let (bytes, is_gzip) = gzip_or_raw(path);
+            let (bytes, encoding) = compress_or_raw(path);
             if chamber == 0 {
                 total_bytes += bytes.len();
             }
@@ -347,7 +350,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                     asset_id: *asset_id,
                     chunk_idx: idx as u8,
                     total_chunks,
-                    is_gzip,
+                    encoding,
                     data_len: slice.len() as u16,
                     total_len: bytes.len() as u32,
                     visitor_hits: 0,

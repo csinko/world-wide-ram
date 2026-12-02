@@ -8,6 +8,10 @@ pub const ASSET_RFC: u8 = 1;
 pub const ASSET_MAN: u8 = 2;
 pub const ASSET_PLAY_HTML: u8 = 3;
 
+pub const WEB_ENC_RAW: u8 = 0;
+pub const WEB_ENC_GZIP: u8 = 1;
+pub const WEB_ENC_BROTLI: u8 = 2;
+
 pub const WEB_CHUNK_MAX_DATA: usize = 2024;
 pub const WEB_CHUNK_HDR_SIZE: usize = 24;
 
@@ -16,11 +20,11 @@ pub const WEB_CHUNK_HDR_SIZE: usize = 24;
 /// Layout (up to 2,048 bytes, fills one 2,048-byte RS stripe with zero wasted padding):
 /// ```text
 ///  0..4    magic ("WEB0")
-///  4       asset_id (0 = index.html, 1 = RFC-0001.txt, 2 = orbit.1)
+///  4       asset_id (0 = index.html, 1 = RFC-0001.txt, 2 = orbit.1, 3 = play.html)
 ///  5       chunk_idx
 ///  6       total_chunks
-///  7       is_gzip (1 = gzipped, 0 = raw)
-///  8..10   data_len (u16 BE, <= 1024)
+///  7       encoding (0 = raw, 1 = gzip, 2 = brotli)
+///  8..10   data_len (u16 BE, <= 2024)
 ///  10..14  total_len (u32 BE)
 ///  14..16  reserved
 ///  16..24  visitor_hits (u64 BE, authoritative on asset 0 chunk 0)
@@ -31,7 +35,7 @@ pub struct WebAssetChunk {
     pub asset_id: u8,
     pub chunk_idx: u8,
     pub total_chunks: u8,
-    pub is_gzip: bool,
+    pub encoding: u8,
     pub data_len: u16,
     pub total_len: u32,
     pub visitor_hits: u64,
@@ -50,7 +54,7 @@ impl WebAssetChunk {
         out[4] = self.asset_id;
         out[5] = self.chunk_idx;
         out[6] = self.total_chunks;
-        out[7] = u8::from(self.is_gzip);
+        out[7] = self.encoding;
         out[8..10].copy_from_slice(&self.data_len.to_be_bytes());
         out[10..14].copy_from_slice(&self.total_len.to_be_bytes());
         out[14..16].copy_from_slice(&[0u8; 2]);
@@ -74,7 +78,7 @@ impl WebAssetChunk {
             asset_id: inp[4],
             chunk_idx: inp[5],
             total_chunks: inp[6],
-            is_gzip: inp[7] != 0,
+            encoding: inp[7],
             data_len,
             total_len: u32::from_be_bytes([inp[10], inp[11], inp[12], inp[13]]),
             visitor_hits: u64::from_be_bytes(inp[16..24].try_into().ok()?),
@@ -265,7 +269,7 @@ mod tests {
             asset_id: ASSET_INDEX_HTML,
             chunk_idx: 2,
             total_chunks: 7,
-            is_gzip: true,
+            encoding: WEB_ENC_BROTLI,
             data_len: 11,
             total_len: 6628,
             visitor_hits: 42,
@@ -275,6 +279,7 @@ mod tests {
         let mut buf = [0u8; 2048];
         let len = chunk.encode(&mut buf).unwrap();
         let dec = WebAssetChunk::decode(&buf[..len]).unwrap();
+        assert_eq!(dec.encoding, WEB_ENC_BROTLI);
         assert_eq!(dec.visitor_hits, 42);
         assert_eq!(&dec.data[..11], b"hello_ocean");
     }

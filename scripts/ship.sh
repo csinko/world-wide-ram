@@ -41,14 +41,14 @@ hot_swap_web() {
   local stage
   stage="$(mktemp -d)"
   trap 'rm -rf "$stage"' RETURN
-  nix shell nixpkgs#esbuild nixpkgs#zopfli -c python3 scripts/pack-web.py "$stage"
+  nix shell nixpkgs#esbuild -c python3 scripts/pack-web.py "$stage"
   ./target/release/orbit abort --ring 2
   sleep 2
   ./target/release/orbit publish-web --web-only --single-chamber \
-    --html "${stage}/index.html.gz" \
-    --play "${stage}/play.html.gz" \
-    --rfc "${stage}/RFC-0001.txt.gz" \
-    --man "${stage}/orbit.1.txt.gz"
+    --html "${stage}/index.html.br" \
+    --play "${stage}/play.html.br" \
+    --rfc "${stage}/RFC-0001.txt.br" \
+    --man "${stage}/orbit.1.txt.br"
   sleep 2
   CODE=$(curl -s -o /dev/null -w "%{http_code}" "${SITE_URL}/")
   echo "==> GET ${SITE_URL}/ -> HTTP ${CODE}"

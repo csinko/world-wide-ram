@@ -1018,7 +1018,7 @@ fn process_web_stripe(
         frame[13] = chunk.asset_id;
         frame[14] = chunk.chunk_idx;
         frame[15] = chunk.total_chunks;
-        frame[16] = u8::from(chunk.is_gzip);
+        frame[16] = chunk.encoding;
         frame[17..25].copy_from_slice(&chunk.visitor_hits.to_be_bytes());
         frame[25..27].copy_from_slice(&chunk.data_len.to_be_bytes());
         frame[27..27 + dlen].copy_from_slice(&chunk.data[..dlen]);
@@ -2525,7 +2525,7 @@ mod kill_tests {
             asset_id: ASSET_INDEX_HTML,
             chunk_idx: 0,
             total_chunks: 1,
-            is_gzip: false,
+            encoding: 0,
             data_len: 1800,
             total_len: 1800,
             visitor_hits: 77,

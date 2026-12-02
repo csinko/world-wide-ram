@@ -162,7 +162,7 @@ function handleWebWaveDatagram(msg) {
   const assetId = msg[13];
   const chunkIdx = msg[14];
   const totalChunks = msg[15];
-  const isGzip = msg[16] !== 0;
+  const encoding = msg[16]; // 0 = raw, 1 = gzip, 2 = brotli
   const visitorHits = Number(msg.readBigUInt64BE(17));
   const dataLen = msg.readUInt16BE(25);
   if (msg.length < 27 + dataLen || !(assetId in waitingAssets) || totalChunks === 0) {
@@ -186,7 +186,7 @@ function handleWebWaveDatagram(msg) {
   if (!wave || wave.totalChunks !== totalChunks || Date.now() - wave.startedAt > 1200) {
     wave = {
       totalChunks,
-      isGzip,
+      encoding,
       lap,
       healed: 0,
       visitorHits: state.visitorHits,
@@ -212,7 +212,7 @@ function handleWebWaveDatagram(msg) {
     const rawBuf = Buffer.concat(wave.chunks);
     const waveLap = wave.lap;
     const waveHealed = wave.healed;
-    const waveIsGzip = wave.isGzip;
+    const waveEnc = wave.encoding;
     const waveHits = wave.visitorHits || state.visitorHits;
     inflightWaves[assetId] = null;
 
@@ -237,14 +237,19 @@ function handleWebWaveDatagram(msg) {
         "X-WWRAM-Local-Disk-Bytes": "0",
       };
 
-      if (waveIsGzip && w.acceptsGzip) {
+      if (waveEnc === 2 && w.acceptsBr) {
+        headers["Content-Encoding"] = "br";
+        w.res.writeHead(200, headers);
+        w.res.end(rawBuf);
+      } else if (waveEnc === 1 && w.acceptsGzip) {
         headers["Content-Encoding"] = "gzip";
         w.res.writeHead(200, headers);
         w.res.end(rawBuf);
-      } else if (waveIsGzip) {
+      } else if (waveEnc === 1 || waveEnc === 2) {
         if (!plainBuf) {
           try {
-            plainBuf = zlib.gunzipSync(rawBuf);
+            plainBuf =
+              waveEnc === 2 ? zlib.brotliDecompressSync(rawBuf) : zlib.gunzipSync(rawBuf);
           } catch {
             plainBuf = rawBuf;
           }
@@ -757,8 +762,10 @@ const server = http.createServer((req, res) => {
     res.end("Wave queue full; retry shortly\n");
     return;
   }
-  const acceptsGzip = String(req.headers["accept-encoding"] || "").includes("gzip");
-  waitingAssets[assetId].push({ res, startedAt: Date.now(), acceptsGzip });
+  const ae = String(req.headers["accept-encoding"] || "");
+  const acceptsGzip = ae.includes("gzip");
+  const acceptsBr = /\bbr\b/.test(ae);
+  waitingAssets[assetId].push({ res, startedAt: Date.now(), acceptsGzip, acceptsBr });
 });
 
 server.keepAliveTimeout = 65000;

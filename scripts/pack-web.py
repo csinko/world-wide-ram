@@ -32,39 +32,69 @@ def minify_html(src: str, rel_svg: bool = False) -> str:
             lambda m: m.group(1) + to_rel_svg(m.group(2)) + m.group(3),
             s,
         )
+    # Extract <style>, <script>, <pre> blocks before collapsing HTML whitespace
+    # so string literals (like indented .orb presets) and preformatted text stay intact!
+    saved: list[str] = []
+
+    def stash(html_block: str) -> str:
+        idx = len(saved)
+        saved.append(html_block)
+        return f"\x00BLK{idx}\x00"
+
     if shutil.which("esbuild"):
         s = re.sub(
             r"<style[^>]*>([\s\S]*?)</style>",
-            lambda m: "<style>"
-            + subprocess.check_output(
-                ["esbuild", "--loader=css", "--minify"], input=m.group(1).encode()
-            )
-            .decode()
-            .strip()
-            + "</style>",
+            lambda m: stash(
+                "<style>"
+                + subprocess.check_output(
+                    ["esbuild", "--loader=css", "--minify"], input=m.group(1).encode()
+                )
+                .decode()
+                .strip()
+                + "</style>"
+            ),
             s,
         )
         s = re.sub(
             r"<script([^>]*)>([\s\S]*?)</script>",
-            lambda m: f"<script{m.group(1)}>"
-            + subprocess.check_output(
-                ["esbuild", "--loader=js", "--minify", "--target=es2022"],
-                input=m.group(2).encode(),
-            )
-            .decode()
-            .strip()
-            + "</script>",
+            lambda m: stash(
+                f"<script{m.group(1)}>"
+                + subprocess.check_output(
+                    ["esbuild", "--loader=js", "--minify", "--target=es2022"],
+                    input=m.group(2).encode(),
+                )
+                .decode()
+                .strip()
+                + "</script>"
+            ),
             s,
         )
+    else:
+        s = re.sub(r"<(style|script)[^>]*>[\s\S]*?</\1>", lambda m: stash(m.group(0)), s)
+    s = re.sub(r"<pre[^>]*>[\s\S]*?</pre>", lambda m: stash(m.group(0)), s)
+
     s = re.sub(r">\s+<", "><", s)
     s = re.sub(r"[ \t]{2,}", " ", s)
+
+    for idx, block in enumerate(saved):
+        s = s.replace(f"\x00BLK{idx}\x00", block)
     return s.strip()
 
 
-def compress_best(path: str) -> bytes:
+def compress_best(path: str) -> tuple[bytes, str]:
+    if shutil.which("node"):
+        br = subprocess.check_output(
+            [
+                "node",
+                "-e",
+                "const fs=require('fs'),z=require('zlib');process.stdout.write(z.brotliCompressSync(fs.readFileSync(process.argv[1]),{params:{[z.constants.BROTLI_PARAM_QUALITY]:11,[z.constants.BROTLI_PARAM_MODE]:z.constants.BROTLI_MODE_TEXT}}))",
+                path,
+            ]
+        )
+        return br, ".br"
     if shutil.which("zopfli"):
-        return subprocess.check_output(["zopfli", "--gzip", "--i50", "-c", path])
-    return gzip.compress(open(path, "rb").read(), 9)
+        return subprocess.check_output(["zopfli", "--gzip", "--i50", "-c", path]), ".gz"
+    return gzip.compress(open(path, "rb").read(), 9), ".gz"
 
 
 def main() -> None:
@@ -85,7 +115,7 @@ def main() -> None:
         ),
     ]
 
-    total_gz = 0
+    total_packed = 0
     total_stripes = 0
     for name, src_path, is_html, rel_svg in assets:
         out_raw = os.path.join(out_dir, name)
@@ -95,13 +125,13 @@ def main() -> None:
         else:
             shutil.copyfile(src_path, out_raw)
 
-        gz_bytes = compress_best(out_raw)
-        open(out_raw + ".gz", "wb").write(gz_bytes)
-        stripes = (len(gz_bytes) + 2023) // 2024
-        total_gz += len(gz_bytes)
+        comp_bytes, ext = compress_best(out_raw)
+        open(out_raw + ext, "wb").write(comp_bytes)
+        stripes = (len(comp_bytes) + 2023) // 2024
+        total_packed += len(comp_bytes)
         total_stripes += stripes
         print(
-            f"  [pack] {name:<14} raw={os.path.getsize(out_raw):5d} B -> gz={len(gz_bytes):5d} B ({stripes} Ring 2 stripe(s))"
+            f"  [pack] {name:<14} raw={os.path.getsize(out_raw):5d} B -> {ext[1:]}={len(comp_bytes):5d} B ({stripes} Ring 2 stripe(s))"
         )
 
     # Cross-verify the EXACT minified play.html that will orbit in Ring 2!
@@ -109,7 +139,7 @@ def main() -> None:
         subprocess.check_call(
             ["node", "mission-control/test-play.mjs", os.path.join(out_dir, "play.html")]
         )
-    print(f"  [pack] TOTAL Ring 2: {total_gz} B gzipped across {total_stripes} RS stripes")
+    print(f"  [pack] TOTAL Ring 2: {total_packed} B packed across {total_stripes} RS stripes")
 
 
 if __name__ == "__main__":
