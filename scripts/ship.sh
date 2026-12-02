@@ -45,6 +45,11 @@ hot_swap_web() {
   CODE=$(curl -s -o /dev/null -w "%{http_code}" "${SITE_URL}/")
   echo "==> GET ${SITE_URL}/ -> HTTP ${CODE}"
   [ "$CODE" = "200" ] || { echo "ERROR: website returned HTTP $CODE"; exit 1; }
+  if [ -f mission-control/play.html ]; then
+    PCODE=$(curl -s -o /dev/null -w "%{http_code}" "${SITE_URL}/play")
+    echo "==> GET ${SITE_URL}/play -> HTTP ${PCODE}"
+    [ "$PCODE" = "200" ] || { echo "ERROR: /play returned HTTP $PCODE"; exit 1; }
+  fi
 }
 
 push_signed_nix_cache() {
@@ -72,6 +77,7 @@ if [ "${1:-}" = "--nix" ]; then
     PATH="$RUSTFMT_BIN:$PATH" cargo fmt --all -- --check
   fi
   node --check mission-control/server.mjs
+  [ -f mission-control/test-play.mjs ] && node mission-control/test-play.mjs
   RUSTFLAGS="-D warnings" cargo test --workspace
   RUSTFLAGS="-D warnings" cargo build --release --bin orbit
 
@@ -132,6 +138,7 @@ if [ "$OTA_ONLY" -eq 0 ]; then
     PATH="$RUSTFMT_BIN:$PATH" cargo fmt --all -- --check
   fi
   node --check mission-control/server.mjs
+  [ -f mission-control/test-play.mjs ] && node mission-control/test-play.mjs
   RUSTFLAGS="-D warnings" cargo test --workspace
   RUSTFLAGS="-D warnings" cargo build --release --bin orbit
   BRANCH="$(git rev-parse --abbrev-ref HEAD)"

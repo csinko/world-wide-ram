@@ -6,6 +6,7 @@
 pub const ASSET_INDEX_HTML: u8 = 0;
 pub const ASSET_RFC: u8 = 1;
 pub const ASSET_MAN: u8 = 2;
+pub const ASSET_PLAY_HTML: u8 = 3;
 
 pub const WEB_CHUNK_MAX_DATA: usize = 2024;
 pub const WEB_CHUNK_HDR_SIZE: usize = 24;

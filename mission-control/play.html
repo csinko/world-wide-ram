@@ -1,0 +1,964 @@
+<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
+<html lang="en">
+<!--
+  WORLD WIDE RAM — Orbiting .orb Compiler & Planetary Simulator (/play)
+  Zero disk. Zero frameworks. Served straight out of Ring 2 (8 UDP stripes gzipped; compiler+VM engine < 9 KB).
+  Compiles real .orb v0.5.0 source into exact ORBC bytecode (opcodes 1..49) and
+  executes it on a 64-bit stack-machine VM orbiting 4 continents.
+-->
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>World Wide RAM — .orb Compiler &amp; Simulator</title>
+  <style type="text/css">
+    body { background:#c0c0c0; color:#000; font-family:"Times New Roman",Times,serif; font-size:15px; line-height:1.35; margin:16px auto; max-width:860px; padding:0 12px 28px; }
+    a:link { color:#00e; } a:visited { color:#551a8b; }
+    h1 { margin:6px 0 4px; font-size:28px; font-weight:normal; }
+    h2 { margin:14px 0 6px; font-size:18px; }
+    pre, code, tt, textarea { font-family:"Courier New",Courier,monospace; font-size:12.5px; font-variant-numeric:tabular-nums; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; }
+    .col { flex:1 1 360px; min-width:280px; }
+    .box { background:#dfdfdf; border:2px outset #fff; padding:8px; margin-bottom:10px; }
+    .crt { background:#001824; color:#b8e6e0; border:2px inset #fff; padding:8px; margin-bottom:10px; }
+    textarea { width:100%; box-sizing:border-box; background:#fff; color:#000; border:2px inset #808080; padding:6px; resize:vertical; }
+    .btn { font-family:"MS Sans Serif",Arial,sans-serif; font-size:12.5px; padding:3px 9px; background:#c0c0c0; border:2px outset #fff; cursor:pointer; }
+    .btn:active { border-style:inset; }
+    .btn-kill { background:#a01818; color:#fff; font-weight:bold; }
+    select { font-family:"MS Sans Serif",Arial,sans-serif; font-size:12.5px; padding:2px 4px; }
+    .err { background:#3a0000; color:#ff9999; border:1px solid #ff4444; padding:6px; white-space:pre-wrap; font-family:"Courier New",monospace; font-size:12px; }
+    .ok { background:#002618; color:#66ff66; border:1px solid #2b8a5a; padding:6px; white-space:pre-wrap; font-family:"Courier New",monospace; font-size:12px; }
+    .regbar { display:grid; grid-template-columns:repeat(16,1fr); gap:2px; margin:6px 0; }
+    .rcell { background:#000b10; border:1px solid #2b646e; text-align:center; padding:3px 1px; font-family:"Courier New",monospace; font-size:11px; }
+    .rcell.used { border-color:#33eeff; color:#33eeff; }
+    .rcell.nz { background:#083842; color:#ffcc33; font-weight:bold; }
+    .dis { background:#000b10; color:#9de0d8; border:1px solid #2b646e; padding:6px; max-height:170px; overflow:auto; margin:6px 0 0; white-space:pre; font-size:11.5px; }
+    .pill { display:inline-block; background:#000; color:#66ff66; border:1px solid #2b646e; padding:1px 6px; font-family:"Courier New",monospace; font-size:12px; margin-right:6px; }
+  </style>
+</head>
+<body>
+
+<p><tt>THE WORLD WIDE RAM PROJECT &nbsp;|&nbsp; <a href="/">&larr; Live Observatory</a> &nbsp;|&nbsp; <a href="/RFC-0001.txt">RFC-0001</a> &nbsp;|&nbsp; <a href="/orbit.1">orbit(1)</a></tt></p>
+<hr>
+
+<h1><tt>.orb</tt> Compiler &amp; Planetary Simulator</h1>
+<p>
+  This page—including the full <b>.orb v0.5.0 compiler</b>, <b>.orbc disassembler</b>, and <b>64-bit stack VM</b>—was
+  served straight out of <b>Ring 2</b> orbiting Earth (0 bytes on disk). Write zero-RAM orbital code below,
+  watch it compile to <tt>&lt;= 960 B</tt> bytecode, and smash <b>KILL -9 ALU</b> mid-flight.
+</p>
+
+<div class="box">
+  <b>Preset:</b>
+  <select id="preset">
+    <option value="day1">AoC 2026 Day 1: Dusty Shed (@reg [u8; 12] Top-3)</option>
+    <option value="grid">2D ASCII Grid Scanner (packed @ocean [u8; 19600])</option>
+    <option value="sort">In-Orbit Shell Sort (sort_chunk + pkt.total_chunks)</option>
+    <option value="e009">Forbidden Local RAM Demo (triggers E009)</option>
+    <option value="e042">16-Byte @reg Overflow Demo (triggers E042)</option>
+  </select>
+  &nbsp;
+  <b>Input format:</b>
+  <select id="fmt">
+    <option value="ints">ints</option>
+    <option value="ascii">ascii</option>
+  </select>
+  &nbsp;
+  <button type="button" class="btn" id="btn-compile">Check &amp; Compile</button>
+  <button type="button" class="btn" id="btn-run"><b>Run Orbit</b></button>
+  <button type="button" class="btn" id="btn-step">Step 1 Lap</button>
+  <button type="button" class="btn" id="btn-reset">Reset</button>
+  <button type="button" class="btn btn-kill" id="btn-kill">KILL -9 ALU</button>
+</div>
+
+<div class="row">
+  <div class="col">
+    <b>Source (<tt>.orb</tt>)</b>
+    <textarea id="src" rows="20" spellcheck="false"></textarea>
+    <div style="margin-top:6px;">
+      <b>Puzzle Input</b> <tt id="inp-info"></tt>
+      <textarea id="inp" rows="4" spellcheck="false"></textarea>
+    </div>
+  </div>
+  <div class="col">
+    <div class="crt">
+      <div style="display:flex;justify-content:space-between;font-family:'Courier New',monospace;font-size:12px;color:#7ed9d0;margin-bottom:4px;">
+        <span id="sim-status">PLANETARY ALU READY (PID 1001, 0 B RAM)</span>
+        <span id="sim-star" style="color:#ffcc33;"></span>
+      </div>
+      <svg id="sim-svg" viewBox="0 0 420 140" style="display:block;width:100%;height:auto;background:#000b10;border:1px solid #2b646e;">
+        <ellipse cx="210" cy="70" rx="170" ry="48" fill="none" stroke="#356e78" stroke-width="1.5" stroke-dasharray="4,3"/>
+        <circle id="n0" cx="40" cy="70" r="9" fill="#ffcc33" stroke="#000" stroke-width="1.5"/>
+        <circle cx="210" cy="22" r="6" fill="#fff" stroke="#001824" stroke-width="1.5"/>
+        <circle cx="380" cy="70" r="6" fill="#fff" stroke="#001824" stroke-width="1.5"/>
+        <circle cx="210" cy="118" r="6" fill="#fff" stroke="#001824" stroke-width="1.5"/>
+        <text x="54" y="74" fill="#ffcc33" font-family="Courier New" font-size="11">IOWA ALU</text>
+        <text x="178" y="14" fill="#d8eceb" font-family="Courier New" font-size="11">FRANKFURT</text>
+        <text x="330" y="74" fill="#d8eceb" font-family="Courier New" font-size="11">TOKYO</text>
+        <text x="188" y="135" fill="#d8eceb" font-family="Courier New" font-size="11">SYDNEY</text>
+        <g id="sim-dots"></g>
+      </svg>
+      <div style="margin-top:6px;">
+        <span class="pill" id="m-lap">LAP 0</span>
+        <span class="pill" id="m-chunks">CHUNKS 0</span>
+        <span class="pill" id="m-steps">STEPS 0</span>
+        <span class="pill" id="m-kills">KILLS 0</span>
+      </div>
+      <div style="margin-top:6px;font-family:'Courier New',monospace;font-size:11.5px;color:#7ed9d0;">
+        16-BYTE @reg L1 HEADER (RIDES INSIDE EVERY STRIPE):
+      </div>
+      <div class="regbar" id="regbar"></div>
+      <div id="reg-legend" style="font-family:'Courier New',monospace;font-size:11px;color:#9de0d8;"></div>
+    </div>
+
+    <div class="crt">
+      <div style="display:flex;justify-content:space-between;align-items:center;font-family:'Courier New',monospace;font-size:12px;color:#7ed9d0;margin-bottom:4px;">
+        <span>COMPILER &amp; PHYSICS CHECKER</span>
+        <label style="cursor:pointer;"><input type="checkbox" id="chk-dis"> Show .orbc disasm</label>
+      </div>
+      <div id="report" class="ok">Click "Check &amp; Compile" or "Run Orbit".</div>
+      <pre id="disasm" class="dis" style="display:none;"></pre>
+    </div>
+  </div>
+</div>
+
+<script id="orb-engine" type="text/javascript">
+(function (root) {
+  "use strict";
+  var I64 = function (v) { return BigInt.asIntN(64, v); };
+  var U64 = function (v) { return BigInt.asUintN(64, v); };
+  var OP = {
+    PushI64:1, LoadLocal:2, StoreLocal:3, LoadReg:4, StoreReg:5,
+    PktLen:6, PktIdx:7, PktIsLast:8, PktGet:9, PktSet:10,
+    Add:11, Sub:12, Mul:13, Div:14, Mod:15, Neg:16, Not:17,
+    Eq:18, Ne:19, Lt:20, Le:21, Gt:22, Ge:23, And:24, Or:25,
+    Abs:26, Min:27, Max:28, Jmp:29, JmpIfFalse:30, CommitStar:31,
+    SortChunk:32, SwapPkt:33, Halt:34, BitAnd:35, BitOr:36, BitXor:37,
+    Shl:38, Shr:39, PushZero:40, PushOne:41, PushI8:42, PushI16:43,
+    PushI32:44, IncLocal:45, UShr:46, PktTotal:47, LoadRegIdx:48, StoreRegIdx:49
+  };
+  var OP_NAME = {};
+  for (var k in OP) OP_NAME[OP[k]] = k;
+  var TYPES = { u8:[1,false,1], u16:[2,false,2], u32:[4,false,4], i32:[4,true,3], u64:[8,false,0], i64:[8,true,0] };
+  var TIER_MAX = { reg:16, regional:49152, ocean:2097152 };
+
+  function err(code, line, msg) { return { code:code, line:line, msg:msg, toString:function(){ return "error["+code+"] (line "+line+"): "+msg; } }; }
+
+  function tokenize(src) {
+    var toks = [], i = 0, n = src.length, line = 1;
+    var kws = { reg:1,ring:1,var:1,pass:1,when:1,let:1,if:1,else:1,while:1,break:1,continue:1,true:1,false:1,commit_star:1,sort_chunk:1,swap_pkt:1 };
+    var ops2 = { "==":1,"!=":1,"<=":1,">=":1,"&&":1,"||":1,"<<":1,">>":1,"+=":1,"-=":1,"*=":1,"&=":1,"|=":1,"^=":1 };
+    while (i < n) {
+      var c = src[i];
+      if (c === " " || c === "\t" || c === "\r") { i++; continue; }
+      if (c === "\n") { line++; i++; continue; }
+      if (c === "/" && src[i+1] === "/") { while (i < n && src[i] !== "\n") i++; continue; }
+      if (c === "@") {
+        i++; var s = i; while (i < n && /[A-Za-z0-9]/.test(src[i])) i++;
+        var t = src.slice(s, i);
+        if (!TIER_MAX[t]) throw [err("E001", line, "unknown memory tier '@"+t+"' (valid: @reg, @regional, @ocean)")];
+        toks.push({ k:"@"+t, line:line }); continue;
+      }
+      if (/[0-9]/.test(c)) {
+        var val;
+        if (c === "0" && /[xXbB]/.test(src[i+1] || "")) {
+          var isHex = src[i+1] === "x" || src[i+1] === "X"; i += 2;
+          var hs = i; while (i < n && /[A-Za-z0-9_]/.test(src[i])) i++;
+          var raw = src.slice(hs, i).replace(/_/g, "");
+          if (!raw || !(isHex ? /^[0-9a-fA-F]+$/ : /^[01]+$/).test(raw)) throw [err("E002", line, "invalid integer literal '"+raw+"'")];
+          val = I64(BigInt((isHex ? "0x" : "0b") + raw));
+        } else {
+          var ds = i; while (i < n && /[0-9_]/.test(src[i])) i++;
+          var draw = src.slice(ds, i).replace(/_/g, "");
+          val = BigInt(draw);
+          if (val > 9223372036854775807n) throw [err("E002", line, "integer literal overflow '"+draw+"'")];
+        }
+        toks.push({ k:"INT", v:val, line:line }); continue;
+      }
+      if (/[A-Za-z_]/.test(c)) {
+        var ws = i; while (i < n && /[A-Za-z0-9_]/.test(src[i])) i++;
+        var w = src.slice(ws, i);
+        toks.push(kws[w] ? { k:w, line:line } : { k:"ID", v:w, line:line }); continue;
+      }
+      if (src.slice(i, i+3) === ">>>") { toks.push({ k:">>>", line:line }); i += 3; continue; }
+      var p2 = src.slice(i, i+2);
+      if (ops2[p2]) { toks.push({ k:p2, line:line }); i += 2; continue; }
+      if (":;,.(){}[]=!<>+-*/%&|^".indexOf(c) >= 0) { toks.push({ k:c, line:line }); i++; continue; }
+      throw [err("E003", line, "unexpected character '"+c+"'")];
+    }
+    toks.push({ k:"EOF", line:line });
+    return toks;
+  }
+
+  function parse(toks) {
+    var pos = 0;
+    function pk() { return toks[Math.min(pos, toks.length-1)]; }
+    function bp() { var t = pk(); if (pos < toks.length-1) pos++; return t; }
+    function ex(k) { if (pk().k === k) return bp(); throw [err("E010", pk().line, "expected '"+k+"', found '"+pk().k+"'")]; }
+    function id() { if (pk().k === "ID") return bp().v; throw [err("E011", pk().line, "expected identifier, found '"+pk().k+"'")]; }
+    function sty() { var t = id(); if (!TYPES[t]) throw [err("E012", pk().line, "unknown scalar type '"+t+"'")]; return t; }
+    function aop() {
+      var m = { "=":null,"+=":"+","-=":"-","*=":"*","&=":"&","|=":"|","^=":"^" };
+      if (!(pk().k in m)) throw [err("E010", pk().line, "expected assignment operator, found '"+pk().k+"'")];
+      return m[bp().k];
+    }
+
+    function parseDecl() {
+      var line = pk().line, tier = bp().k.slice(1);
+      if (pk().k === "reg") {
+        bp(); var name = id(); ex(":");
+        var ty, len = 1, isArr = false;
+        if (pk().k === "[") {
+          bp(); ty = sty(); ex(";");
+          var lt = bp(); if (lt.k !== "INT" || lt.v <= 0n) throw [err("E015", line, "expected positive register array length")];
+          len = Number(lt.v); isArr = true; ex("]");
+        } else ty = sty();
+        var init = 0n;
+        if (pk().k === "=") {
+          bp(); var neg = pk().k === "-"; if (neg) bp();
+          var it = bp(); if (it.k !== "INT") throw [err("E014", line, "expected integer initializer")];
+          init = neg ? I64(-it.v) : it.v;
+        }
+        if (pk().k === ";") bp();
+        return { kind:"reg", tier:tier, name:name, ty:ty, len:len, isArr:isArr, init:init, line:line };
+      }
+      if (pk().k === "ring") {
+        bp(); var rname = id(); ex(":"); ex("["); var ety = sty(); ex(";");
+        var rlt = bp(); if (rlt.k !== "INT" || rlt.v <= 0n) throw [err("E015", line, "expected positive ring length")];
+        ex("]"); if (pk().k === ";") bp();
+        return { kind:"ring", tier:tier, name:rname, ty:ety, len:Number(rlt.v), line:line };
+      }
+      throw [err("E016", line, "expected 'reg' or 'ring' after tier annotation")];
+    }
+
+    function parseBlock() { ex("{"); var s = []; while (pk().k !== "}" && pk().k !== "EOF") s.push(parseStmt()); ex("}"); return s; }
+
+    function parseStmt() {
+      var line = pk().line, k = pk().k;
+      if (k === "let") { bp(); var n = id(); ex("="); var e = parseExpr(); ex(";"); return { t:"let", n:n, e:e, line:line }; }
+      if (k === "@reg") {
+        bp(); ex("."); var f = id();
+        if (pk().k === "[") {
+          bp(); var idx = parseExpr(); ex("]"); var op = aop(); var r = parseExpr(); ex(";");
+          return { t:"setRegIdx", f:f, idx:idx, e:op ? { t:"bin", op:op, a:{ t:"regIdx", f:f, idx:idx }, b:r } : r, line:line };
+        }
+        var op2 = aop(), r2 = parseExpr(); ex(";");
+        return { t:"setReg", f:f, e:op2 ? { t:"bin", op:op2, a:{ t:"reg", f:f }, b:r2 } : r2, line:line };
+      }
+      if (k === "if") {
+        bp(); var c = parseExpr(), tb = parseBlock(), eb = [];
+        if (pk().k === "else") { bp(); eb = pk().k === "if" ? [parseStmt()] : parseBlock(); }
+        return { t:"if", c:c, tb:tb, eb:eb, line:line };
+      }
+      if (k === "while") { bp(); var wc = parseExpr(), wb = parseBlock(); return { t:"while", c:wc, b:wb, line:line }; }
+      if (k === "break") { bp(); ex(";"); return { t:"break", line:line }; }
+      if (k === "continue") { bp(); ex(";"); return { t:"continue", line:line }; }
+      if (k === "commit_star") { bp(); ex("("); var d = parseExpr(); ex(","); var v = parseExpr(); ex(")"); ex(";"); return { t:"star", d:d, v:v, line:line }; }
+      if (k === "sort_chunk") { bp(); ex("("); ex(")"); ex(";"); return { t:"sort", line:line }; }
+      if (k === "swap_pkt") { bp(); ex("("); var a = parseExpr(); ex(","); var b = parseExpr(); ex(")"); ex(";"); return { t:"swap", a:a, b:b, line:line }; }
+      if (k === "ID" && pk().v === "pkt") {
+        bp(); ex("["); var pi = parseExpr(); ex("]"); var pop = aop(); var pv = parseExpr(); ex(";");
+        return { t:"setPkt", idx:pi, v:pop ? { t:"bin", op:pop, a:{ t:"pktGet", idx:pi }, b:pv } : pv, line:line };
+      }
+      if (k === "ID") {
+        var ln = bp().v, lop = aop(), lv = parseExpr(); ex(";");
+        return { t:"setLoc", n:ln, e:lop ? { t:"bin", op:lop, a:{ t:"loc", n:ln }, b:lv } : lv, line:line };
+      }
+      throw [err("E017", line, "unexpected token '"+k+"' in statement")];
+    }
+
+    var PREC = [["||"],["&&"],["|"],["^"],["&"],["==","!=","<","<=",">",">="],["<<",">>",">>>"],["+","-"],["*","/","%"]];
+    function parseExpr(lvl) {
+      lvl = lvl || 0;
+      if (lvl >= PREC.length) return parseUnary();
+      var lhs = parseExpr(lvl + 1);
+      while (PREC[lvl].indexOf(pk().k) >= 0) { var op = bp().k; lhs = { t:"bin", op:op, a:lhs, b:parseExpr(lvl + 1) }; }
+      return lhs;
+    }
+    function parseUnary() {
+      if (pk().k === "-") { bp(); return { t:"neg", e:parseUnary() }; }
+      if (pk().k === "!") { bp(); return { t:"not", e:parseUnary() }; }
+      var line = pk().line, tk = pk();
+      if (tk.k === "INT") { bp(); return { t:"int", v:tk.v }; }
+      if (tk.k === "true" || tk.k === "false") { bp(); return { t:"int", v:tk.k === "true" ? 1n : 0n }; }
+      if (tk.k === "(") { bp(); var e = parseExpr(); ex(")"); return e; }
+      if (tk.k === "@reg") {
+        bp(); ex("."); var f = id();
+        if (pk().k === "[") { bp(); var idx = parseExpr(); ex("]"); return { t:"regIdx", f:f, idx:idx }; }
+        return { t:"reg", f:f };
+      }
+      if (tk.k === "ID" && tk.v === "pkt") {
+        bp();
+        if (pk().k === ".") {
+          bp(); var prop = id();
+          if (prop === "len" || prop === "idx" || prop === "is_last" || prop === "total_chunks") return { t:"pktProp", p:prop };
+          throw [err("E018", line, "unknown packet property 'pkt."+prop+"'")];
+        }
+        if (pk().k === "[") { bp(); var pi = parseExpr(); ex("]"); return { t:"pktGet", idx:pi }; }
+        throw [err("E019", line, "expected 'pkt.<prop>' or 'pkt[idx]'")];
+      }
+      if (tk.k === "ID") {
+        var name = bp().v;
+        if (pk().k === "(") {
+          bp(); var args = [];
+          if (pk().k !== ")") { for (;;) { args.push(parseExpr()); if (pk().k === ",") bp(); else break; } }
+          ex(")"); return { t:"call", n:name, args:args };
+        }
+        return { t:"loc", n:name };
+      }
+      throw [err("E020", line, "unexpected token '"+tk.k+"' in expression")];
+    }
+
+    var decls = [], passes = [];
+    while (pk().k !== "EOF") {
+      if (pk().k === "@reg" || pk().k === "@regional" || pk().k === "@ocean") decls.push(parseDecl());
+      else if (pk().k === "var" || pk().k === "let") {
+        var line = pk().line; bp(); var fn = id();
+        while (!{ ";":1,EOF:1,"@reg":1,"@regional":1,"@ocean":1,pass:1 }[pk().k]) bp();
+        if (pk().k === ";") bp();
+        decls.push({ kind:"badLocal", name:fn, line:line });
+      } else if (pk().k === "pass") {
+        var pl = pk().line; bp(); var pn = id();
+        var wh = pk().k === "when" ? (bp(), parseExpr()) : { t:"int", v:1n };
+        passes.push({ name:pn, when:wh, body:parseBlock(), line:pl });
+      } else throw [err("E013", pk().line, "unexpected top-level token '"+pk().k+"'")];
+    }
+    return { decls:decls, passes:passes };
+  }
+
+  function check(prog) {
+    var errs = [], regBytes = 0, regionalBytes = 0, oceanBytes = 0, regSlots = [], regMap = {}, rings = [];
+    for (var i = 0; i < prog.decls.length; i++) {
+      var d = prog.decls[i];
+      if (d.kind === "badLocal") {
+        errs.push(err("E009", d.line, "local RAM is forbidden: variable '"+d.name+"' would die on `kill -9`. Annotate with @reg, @regional, or @ocean."));
+      } else if (d.kind === "reg") {
+        if (d.tier !== "reg") { errs.push(err("E040", d.line, "'reg "+d.name+"' belongs in @reg (found @"+d.tier+")")); continue; }
+        if (d.name in regMap) { errs.push(err("E041", d.line, "duplicate @reg register '"+d.name+"'")); continue; }
+        var ti = TYPES[d.ty], tot = ti[0] * d.len;
+        if (regBytes + tot > 16) {
+          errs.push(err("E042", d.line, "@reg overflow: "+(regBytes+tot)+" bytes requested, max 16 bytes. Move '"+d.name+"' to @regional or @ocean."));
+          continue;
+        }
+        regMap[d.name] = regSlots.length;
+        regSlots.push({ name:d.name, ty:d.ty, offset:regBytes, size:ti[0], len:d.len, isArr:d.isArr, init:d.init, signed:ti[1] });
+        regBytes += tot;
+      } else if (d.kind === "ring") {
+        var rti = TYPES[d.ty], rtot = rti[0] * d.len;
+        if (d.tier === "reg") errs.push(err("E043", d.line, "cannot allocate ring '"+d.name+"' ("+rtot+" B) in @reg (max 16 B)"));
+        else if (d.tier === "regional") { regionalBytes += rtot; if (regionalBytes > TIER_MAX.regional) errs.push(err("E044", d.line, "@regional overflow ("+regionalBytes+" > 49152 B)")); }
+        else { oceanBytes += rtot; if (oceanBytes > TIER_MAX.ocean) errs.push(err("E045", d.line, "@ocean overflow ("+oceanBytes+" > 2097152 B)")); }
+        rings.push({ name:d.name, tier:d.tier, ty:d.ty, elemBytes:rti[0], len:d.len, totalBytes:rtot });
+      }
+    }
+    function chkE(e, locs, line) {
+      if (e.t === "int" || e.t === "pktProp") return;
+      if (e.t === "loc") { if (!locs[e.n]) errs.push(err("E052", line, "undefined local '"+e.n+"'")); }
+      else if (e.t === "reg") {
+        if (!(e.f in regMap)) errs.push(err("E051", line, "unknown @reg register '@reg."+e.f+"'"));
+        else if (regSlots[regMap[e.f]].isArr) errs.push(err("E055", line, "'@reg."+e.f+"' is an array; index it with '@reg."+e.f+"[i]'"));
+      } else if (e.t === "regIdx") {
+        chkE(e.idx, locs, line);
+        if (!(e.f in regMap)) errs.push(err("E051", line, "unknown @reg register '@reg."+e.f+"'"));
+        else if (!regSlots[regMap[e.f]].isArr) errs.push(err("E056", line, "'@reg."+e.f+"' is scalar and cannot be indexed"));
+      } else if (e.t === "pktGet" || e.t === "neg" || e.t === "not") chkE(e.idx || e.e, locs, line);
+      else if (e.t === "bin") { chkE(e.a, locs, line); chkE(e.b, locs, line); }
+      else if (e.t === "call") {
+        var ar = e.n === "abs" ? 1 : (e.n === "min" || e.n === "max" ? 2 : -1);
+        if (ar < 0) errs.push(err("E053", line, "unknown built-in '"+e.n+"' (valid: abs, min, max)"));
+        else if (e.args.length !== ar) errs.push(err("E053", line, "built-in '"+e.n+"' expects "+ar+" arg(s)"));
+        for (var j = 0; j < e.args.length; j++) chkE(e.args[j], locs, line);
+      }
+    }
+    function chkS(stmts, locs, depth) {
+      for (var j = 0; j < stmts.length; j++) {
+        var s = stmts[j];
+        if (s.t === "let") { chkE(s.e, locs, s.line); locs[s.n] = 1; }
+        else if (s.t === "setLoc") { chkE(s.e, locs, s.line); if (!locs[s.n]) errs.push(err("E050", s.line, "undefined pass-local '"+s.n+"'")); }
+        else if (s.t === "setReg") {
+          chkE(s.e, locs, s.line);
+          if (!(s.f in regMap)) errs.push(err("E051", s.line, "unknown @reg register '@reg."+s.f+"'"));
+          else if (regSlots[regMap[s.f]].isArr) errs.push(err("E055", s.line, "'@reg."+s.f+"' is an array; index it"));
+        } else if (s.t === "setRegIdx") {
+          chkE(s.idx, locs, s.line); chkE(s.e, locs, s.line);
+          if (!(s.f in regMap)) errs.push(err("E051", s.line, "unknown @reg register '@reg."+s.f+"'"));
+          else if (!regSlots[regMap[s.f]].isArr) errs.push(err("E056", s.line, "'@reg."+s.f+"' is scalar and cannot be indexed"));
+        } else if (s.t === "setPkt") { chkE(s.idx, locs, s.line); chkE(s.v, locs, s.line); }
+        else if (s.t === "if") { chkE(s.c, locs, s.line); chkS(s.tb, locs, depth); chkS(s.eb, locs, depth); }
+        else if (s.t === "while") { chkE(s.c, locs, s.line); chkS(s.b, locs, depth + 1); }
+        else if (s.t === "break" || s.t === "continue") { if (!depth) errs.push(err("E054", s.line, "'"+s.t+"' only valid inside 'while'")); }
+        else if (s.t === "star") { chkE(s.d, locs, s.line); chkE(s.v, locs, s.line); }
+        else if (s.t === "swap") { chkE(s.a, locs, s.line); chkE(s.b, locs, s.line); }
+      }
+    }
+    for (var p = 0; p < prog.passes.length; p++) {
+      var locs = {};
+      chkE(prog.passes[p].when, locs, prog.passes[p].line);
+      chkS(prog.passes[p].body, locs, 0);
+    }
+    if (errs.length) throw errs;
+    return { regBytes:regBytes, regionalBytes:regionalBytes, oceanBytes:oceanBytes, regSlots:regSlots, regMap:regMap, rings:rings, primaryTy:rings.length ? rings[0].ty : "i64" };
+  }
+
+  function fold(e) {
+    if (e.t === "neg") { var x = fold(e.e); return x.t === "int" ? { t:"int", v:I64(-x.v) } : { t:"neg", e:x }; }
+    if (e.t === "not") { var y = fold(e.e); return y.t === "int" ? { t:"int", v:y.v === 0n ? 1n : 0n } : { t:"not", e:y }; }
+    if (e.t === "pktGet") return { t:"pktGet", idx:fold(e.idx) };
+    if (e.t === "regIdx") return { t:"regIdx", f:e.f, idx:fold(e.idx) };
+    if (e.t === "call") {
+      var fa = e.args.map(fold);
+      if (e.n === "abs" && fa[0].t === "int") return { t:"int", v:fa[0].v < 0n ? I64(-fa[0].v) : fa[0].v };
+      if (e.n === "min" && fa[0].t === "int" && fa[1].t === "int") return { t:"int", v:fa[0].v < fa[1].v ? fa[0].v : fa[1].v };
+      if (e.n === "max" && fa[0].t === "int" && fa[1].t === "int") return { t:"int", v:fa[0].v > fa[1].v ? fa[0].v : fa[1].v };
+      return { t:"call", n:e.n, args:fa };
+    }
+    if (e.t === "bin") {
+      var a = fold(e.a), b = fold(e.b);
+      if (e.op === "&&" && a.t === "int" && a.v === 0n) return { t:"int", v:0n };
+      if (e.op === "||" && a.t === "int" && a.v !== 0n) return { t:"int", v:1n };
+      if (a.t === "int" && b.t === "int") {
+        var x1 = a.v, y1 = b.v, r;
+        switch (e.op) {
+          case "+": r = I64(x1 + y1); break; case "-": r = I64(x1 - y1); break; case "*": r = I64(x1 * y1); break;
+          case "/": r = y1 === 0n ? 0n : I64(x1 / y1); break; case "%": r = y1 === 0n ? 0n : I64(x1 % y1); break;
+          case "==": r = x1 === y1 ? 1n : 0n; break; case "!=": r = x1 !== y1 ? 1n : 0n; break;
+          case "<": r = x1 < y1 ? 1n : 0n; break; case "<=": r = x1 <= y1 ? 1n : 0n; break;
+          case ">": r = x1 > y1 ? 1n : 0n; break; case ">=": r = x1 >= y1 ? 1n : 0n; break;
+          case "&&": r = (x1 !== 0n && y1 !== 0n) ? 1n : 0n; break; case "||": r = (x1 !== 0n || y1 !== 0n) ? 1n : 0n; break;
+          case "&": r = I64(x1 & y1); break; case "|": r = I64(x1 | y1); break; case "^": r = I64(x1 ^ y1); break;
+          case "<<": r = I64(x1 << (U64(y1) & 63n)); break; case ">>": r = I64(x1 >> (U64(y1) & 63n)); break;
+          case ">>>": r = I64(U64(x1) >> (U64(y1) & 63n)); break;
+        }
+        return { t:"int", v:r };
+      }
+      return { t:"bin", op:e.op, a:a, b:b };
+    }
+    return e;
+  }
+
+  function writeReg(regs, off, sz, val) {
+    if (off + sz > 16) return;
+    var u = U64(val);
+    for (var i = sz - 1; i >= 0; i--) { regs[off + i] = Number(u & 0xFFn); u >>= 8n; }
+  }
+  function readReg(regs, off, sz, signed) {
+    if (off + sz > 16) return 0n;
+    var u = 0n;
+    for (var i = 0; i < sz; i++) u = (u << 8n) | BigInt(regs[off + i]);
+    return signed ? BigInt.asIntN(sz * 8, u) : u;
+  }
+
+  function compile(prog, rep) {
+    var initRegs = new Uint8Array(16);
+    for (var i = 0; i < rep.regSlots.length; i++) {
+      var sl = rep.regSlots[i];
+      for (var k = 0; k < sl.len; k++) writeReg(initRegs, sl.offset + k * sl.size, sl.size, sl.init);
+    }
+    var code = [], locals = {}, locCount = 0, loops = [];
+    function emit(b) { code.push(b & 255); }
+    function u16p() { var p = code.length; code.push(0, 0); return p; }
+    function patch(p, t) { code[p] = (t >> 8) & 255; code[p+1] = t & 255; }
+    function slot(n) { if (!(n in locals)) locals[n] = locCount++; return locals[n]; }
+    function emitInt(v) {
+      if (v === 0n) emit(OP.PushZero);
+      else if (v === 1n) emit(OP.PushOne);
+      else if (v >= -128n && v <= 127n) { emit(OP.PushI8); emit(Number(v) & 255); }
+      else if (v >= -32768n && v <= 32767n) { emit(OP.PushI16); var n16 = Number(v); emit((n16 >> 8) & 255); emit(n16 & 255); }
+      else if (v >= -2147483648n && v <= 2147483647n) { emit(OP.PushI32); var n32 = Number(v); emit((n32 >>> 24) & 255); emit((n32 >>> 16) & 255); emit((n32 >>> 8) & 255); emit(n32 & 255); }
+      else { emit(OP.PushI64); var u = U64(v); for (var s = 56n; s >= 0n; s -= 8n) emit(Number((u >> s) & 0xFFn)); }
+    }
+    function jmpFalse(e, fp) {
+      if (e.t === "bin" && e.op === "&&") { jmpFalse(e.a, fp); jmpFalse(e.b, fp); }
+      else if (e.t === "bin" && e.op === "||") {
+        var tb = []; jmpFalse(e.a, tb); emit(OP.Jmp); var tp = u16p();
+        var bs = code.length; for (var j = 0; j < tb.length; j++) patch(tb[j], bs);
+        jmpFalse(e.b, fp); patch(tp, code.length);
+      } else { emitE(e); emit(OP.JmpIfFalse); fp.push(u16p()); }
+    }
+    var BIN_OP = { "+":OP.Add,"-":OP.Sub,"*":OP.Mul,"/":OP.Div,"%":OP.Mod,"==":OP.Eq,"!=":OP.Ne,"<":OP.Lt,"<=":OP.Le,">":OP.Gt,">=":OP.Ge,"&":OP.BitAnd,"|":OP.BitOr,"^":OP.BitXor,"<<":OP.Shl,">>":OP.Shr,">>>":OP.UShr };
+    function emitE(e) {
+      if (e.t === "int") emitInt(e.v);
+      else if (e.t === "loc") { emit(OP.LoadLocal); emit(slot(e.n)); }
+      else if (e.t === "reg") { var s = rep.regSlots[rep.regMap[e.f]]; emit(OP.LoadReg); emit(s.offset); emit(s.size); emit(s.signed ? 1 : 0); }
+      else if (e.t === "regIdx") {
+        var rs = rep.regSlots[rep.regMap[e.f]];
+        if (e.idx.t === "int" && e.idx.v >= 0n && e.idx.v < BigInt(rs.len)) {
+          emit(OP.LoadReg); emit(rs.offset + Number(e.idx.v) * rs.size); emit(rs.size); emit(rs.signed ? 1 : 0);
+        } else { emitE(e.idx); emit(OP.LoadRegIdx); emit(rs.offset); emit(rs.size); emit(rs.len); emit(rs.signed ? 1 : 0); }
+      } else if (e.t === "pktProp") emit(e.p === "len" ? OP.PktLen : e.p === "idx" ? OP.PktIdx : e.p === "is_last" ? OP.PktIsLast : OP.PktTotal);
+      else if (e.t === "pktGet") { emitE(e.idx); emit(OP.PktGet); }
+      else if (e.t === "neg") { emitE(e.e); emit(OP.Neg); }
+      else if (e.t === "not") { emitE(e.e); emit(OP.Not); }
+      else if (e.t === "call") { for (var j = 0; j < e.args.length; j++) emitE(e.args[j]); emit(e.n === "abs" ? OP.Abs : e.n === "min" ? OP.Min : OP.Max); }
+      else if (e.t === "bin" && e.op === "&&") {
+        var fp = []; jmpFalse(e.a, fp); jmpFalse(e.b, fp); emit(OP.PushOne); emit(OP.Jmp); var ep = u16p();
+        var fl = code.length; for (var j2 = 0; j2 < fp.length; j2++) patch(fp[j2], fl);
+        emit(OP.PushZero); patch(ep, code.length);
+      } else if (e.t === "bin" && e.op === "||") {
+        var tb2 = []; jmpFalse(e.a, tb2); emit(OP.PushOne); emit(OP.Jmp); var ep1 = u16p();
+        var bs2 = code.length; for (var j3 = 0; j3 < tb2.length; j3++) patch(tb2[j3], bs2);
+        var fp2 = []; jmpFalse(e.b, fp2); emit(OP.PushOne); emit(OP.Jmp); var ep2 = u16p();
+        var fl2 = code.length; for (var j4 = 0; j4 < fp2.length; j4++) patch(fp2[j4], fl2);
+        emit(OP.PushZero); var end = code.length; patch(ep1, end); patch(ep2, end);
+      } else if (e.t === "bin") { emitE(e.a); emitE(e.b); emit(BIN_OP[e.op]); }
+    }
+    function emitS(s) {
+      if (s.t === "let") { emitE(fold(s.e)); emit(OP.StoreLocal); emit(slot(s.n)); }
+      else if (s.t === "setLoc") {
+        var fe = fold(s.e), sl2 = slot(s.n);
+        if (fe.t === "bin" && fe.op === "+" && ((fe.a.t === "loc" && fe.a.n === s.n && fe.b.t === "int" && fe.b.v === 1n) || (fe.b.t === "loc" && fe.b.n === s.n && fe.a.t === "int" && fe.a.v === 1n))) {
+          emit(OP.IncLocal); emit(sl2);
+        } else { emitE(fe); emit(OP.StoreLocal); emit(sl2); }
+      } else if (s.t === "setReg") {
+        emitE(fold(s.e)); var sr = rep.regSlots[rep.regMap[s.f]]; emit(OP.StoreReg); emit(sr.offset); emit(sr.size);
+      } else if (s.t === "setRegIdx") {
+        var sri = rep.regSlots[rep.regMap[s.f]], fi = fold(s.idx);
+        if (fi.t === "int" && fi.v >= 0n && fi.v < BigInt(sri.len)) {
+          emitE(fold(s.e)); emit(OP.StoreReg); emit(sri.offset + Number(fi.v) * sri.size); emit(sri.size);
+        } else { emitE(fi); emitE(fold(s.e)); emit(OP.StoreRegIdx); emit(sri.offset); emit(sri.size); emit(sri.len); }
+      } else if (s.t === "setPkt") { emitE(fold(s.idx)); emitE(fold(s.v)); emit(OP.PktSet); }
+      else if (s.t === "if") {
+        var ep = []; jmpFalse(fold(s.c), ep);
+        for (var j = 0; j < s.tb.length; j++) emitS(s.tb[j]);
+        if (!s.eb.length) { var en = code.length; for (var j2 = 0; j2 < ep.length; j2++) patch(ep[j2], en); }
+        else {
+          emit(OP.Jmp); var endp = u16p(); var es = code.length;
+          for (var j3 = 0; j3 < ep.length; j3++) patch(ep[j3], es);
+          for (var j4 = 0; j4 < s.eb.length; j4++) emitS(s.eb[j4]);
+          patch(endp, code.length);
+        }
+      } else if (s.t === "while") {
+        var ls = code.length, xp = []; jmpFalse(fold(s.c), xp);
+        var ctx = { cont:ls, brk:[] }; loops.push(ctx);
+        for (var j = 0; j < s.b.length; j++) emitS(s.b[j]);
+        loops.pop(); emit(OP.Jmp); emit((ls >> 8) & 255); emit(ls & 255);
+        var we = code.length;
+        for (var j2 = 0; j2 < xp.length; j2++) patch(xp[j2], we);
+        for (var j3 = 0; j3 < ctx.brk.length; j3++) patch(ctx.brk[j3], we);
+      } else if (s.t === "break") { emit(OP.Jmp); loops[loops.length-1].brk.push(u16p()); }
+      else if (s.t === "continue") { var ct = loops[loops.length-1].cont; emit(OP.Jmp); emit((ct >> 8) & 255); emit(ct & 255); }
+      else if (s.t === "star") { emitE(fold(s.d)); emitE(fold(s.v)); emit(OP.CommitStar); }
+      else if (s.t === "sort") emit(OP.SortChunk);
+      else if (s.t === "swap") { emitE(fold(s.a)); emitE(fold(s.b)); emit(OP.SwapPkt); }
+    }
+    for (var p = 0; p < prog.passes.length; p++) {
+      locals = {}; locCount = 0;
+      var wf = fold(prog.passes[p].when);
+      if (wf.t === "int" && wf.v === 0n) continue;
+      if (wf.t === "int") {
+        for (var j = 0; j < prog.passes[p].body.length; j++) emitS(prog.passes[p].body[j]);
+        emit(OP.Halt);
+      } else {
+        var sp = []; jmpFalse(wf, sp);
+        for (var j2 = 0; j2 < prog.passes[p].body.length; j2++) emitS(prog.passes[p].body[j2]);
+        emit(OP.Halt);
+        var nx = code.length; for (var j3 = 0; j3 < sp.length; j3++) patch(sp[j3], nx);
+      }
+    }
+    emit(OP.Halt);
+    if (code.length > 960) throw [err("E090", 0, "compiled bytecode ("+code.length+" B) exceeds 960 B page limit")];
+    return { initRegs:initRegs, code:new Uint8Array(code) };
+  }
+
+  function normElem(ty, v) {
+    if (ty === "u8") return BigInt.asUintN(8, v);
+    if (ty === "u16") return BigInt.asUintN(16, v);
+    if (ty === "i32") return BigInt.asIntN(32, v);
+    if (ty === "u32") return BigInt.asUintN(32, v);
+    return I64(v);
+  }
+
+  function executeChunk(code, regs, elems, pktIdx, totalChunks, elemTy) {
+    var stack = new Array(64).fill(0n), sp = 0, locals = new Array(32).fill(0n), pc = 0, steps = 0, star = null;
+    var tc = Math.max(1, totalChunks), isLast = (pktIdx + 1) >= tc ? 1n : 0n;
+    function push(v) { if (sp < 64) stack[sp++] = v; }
+    function pop() { return sp > 0 ? stack[--sp] : 0n; }
+    while (pc < code.length && steps < 100000) {
+      steps++; var op = code[pc++];
+      switch (op) {
+        case OP.PushI64: { var u = 0n; for (var i=0;i<8;i++) u = (u<<8n)|BigInt(code[pc++]); push(I64(u)); break; }
+        case OP.PushZero: push(0n); break;
+        case OP.PushOne: push(1n); break;
+        case OP.PushI8: { var b = code[pc++]; push(BigInt(b > 127 ? b - 256 : b)); break; }
+        case OP.PushI16: { var v16 = (code[pc]<<8)|code[pc+1]; pc+=2; push(BigInt(v16 > 32767 ? v16 - 65536 : v16)); break; }
+        case OP.PushI32: { var v32 = ((code[pc]<<24)|(code[pc+1]<<16)|(code[pc+2]<<8)|code[pc+3]); pc+=4; push(BigInt(v32)); break; }
+        case OP.LoadLocal: push(locals[Math.min(code[pc++], 31)]); break;
+        case OP.StoreLocal: locals[Math.min(code[pc++], 31)] = pop(); break;
+        case OP.IncLocal: { var sl = Math.min(code[pc++], 31); locals[sl] = I64(locals[sl] + 1n); break; }
+        case OP.LoadReg: { var o=code[pc],sz=code[pc+1],sg=code[pc+2]!==0; pc+=3; push(readReg(regs,o,sz,sg)); break; }
+        case OP.StoreReg: { var o2=code[pc],sz2=code[pc+1]; pc+=2; writeReg(regs,o2,sz2,pop()); break; }
+        case OP.LoadRegIdx: {
+          var bo=code[pc],es=code[pc+1],ln=code[pc+2],sg2=code[pc+3]!==0; pc+=4;
+          var ix = pop(); push((ix >= 0n && ix < BigInt(ln)) ? readReg(regs, bo + Number(ix)*es, es, sg2) : 0n); break;
+        }
+        case OP.StoreRegIdx: {
+          var bo2=code[pc],es2=code[pc+1],ln2=code[pc+2]; pc+=3;
+          var sv = pop(), ix2 = pop();
+          if (ix2 >= 0n && ix2 < BigInt(ln2)) writeReg(regs, bo2 + Number(ix2)*es2, es2, sv); break;
+        }
+        case OP.PktLen: push(BigInt(elems.length)); break;
+        case OP.PktIdx: push(BigInt(pktIdx)); break;
+        case OP.PktIsLast: push(isLast); break;
+        case OP.PktTotal: push(BigInt(tc)); break;
+        case OP.PktGet: { var gi = pop(); push((gi >= 0n && gi < BigInt(elems.length)) ? elems[Number(gi)] : 0n); break; }
+        case OP.PktSet: { var pv = pop(), pi = pop(); if (pi >= 0n && pi < BigInt(elems.length)) elems[Number(pi)] = normElem(elemTy, pv); break; }
+        case OP.Add: { var b=pop(),a=pop(); push(I64(a+b)); break; }
+        case OP.Sub: { var b=pop(),a=pop(); push(I64(a-b)); break; }
+        case OP.Mul: { var b=pop(),a=pop(); push(I64(a*b)); break; }
+        case OP.Div: { var b=pop(),a=pop(); push(b===0n?0n:I64(a/b)); break; }
+        case OP.Mod: { var b=pop(),a=pop(); push(b===0n?0n:I64(a%b)); break; }
+        case OP.Neg: push(I64(-pop())); break;
+        case OP.Not: push(pop() === 0n ? 1n : 0n); break;
+        case OP.Eq: { var b=pop(),a=pop(); push(a===b?1n:0n); break; }
+        case OP.Ne: { var b=pop(),a=pop(); push(a!==b?1n:0n); break; }
+        case OP.Lt: { var b=pop(),a=pop(); push(a<b?1n:0n); break; }
+        case OP.Le: { var b=pop(),a=pop(); push(a<=b?1n:0n); break; }
+        case OP.Gt: { var b=pop(),a=pop(); push(a>b?1n:0n); break; }
+        case OP.Ge: { var b=pop(),a=pop(); push(a>=b?1n:0n); break; }
+        case OP.And: { var b=pop(),a=pop(); push((a!==0n&&b!==0n)?1n:0n); break; }
+        case OP.Or: { var b=pop(),a=pop(); push((a!==0n||b!==0n)?1n:0n); break; }
+        case OP.Abs: { var a=pop(); push(a<0n?I64(-a):a); break; }
+        case OP.Min: { var b=pop(),a=pop(); push(a<b?a:b); break; }
+        case OP.Max: { var b=pop(),a=pop(); push(a>b?a:b); break; }
+        case OP.Jmp: pc = (code[pc]<<8)|code[pc+1]; break;
+        case OP.JmpIfFalse: { var tgt = (code[pc]<<8)|code[pc+1]; pc+=2; if (pop() === 0n) pc = tgt; break; }
+        case OP.CommitStar: { var sv2 = pop(), day = Number(pop()); if (day >= 1 && day <= 25) star = [day, sv2]; break; }
+        case OP.SortChunk: {
+          var gap = elems.length >> 1;
+          while (gap > 0) {
+            for (var si = gap; si < elems.length; si++) {
+              var tmp = elems[si], sj = si;
+              while (sj >= gap && elems[sj - gap] > tmp) { elems[sj] = elems[sj - gap]; sj -= gap; }
+              elems[sj] = tmp;
+            }
+            gap >>= 1;
+          }
+          break;
+        }
+        case OP.SwapPkt: {
+          var sb = pop(), sa = pop();
+          if (sa>=0n && sb>=0n && sa<BigInt(elems.length) && sb<BigInt(elems.length)) {
+            var ia = Number(sa), ib = Number(sb), t = elems[ia]; elems[ia] = elems[ib]; elems[ib] = t;
+          }
+          break;
+        }
+        case OP.BitAnd: { var b=pop(),a=pop(); push(I64(a&b)); break; }
+        case OP.BitOr: { var b=pop(),a=pop(); push(I64(a|b)); break; }
+        case OP.BitXor: { var b=pop(),a=pop(); push(I64(a^b)); break; }
+        case OP.Shl: { var b=pop(),a=pop(); push(I64(a << (U64(b)&63n))); break; }
+        case OP.Shr: { var b=pop(),a=pop(); push(I64(a >> (U64(b)&63n))); break; }
+        case OP.UShr: { var b=pop(),a=pop(); push(I64(U64(a) >> (U64(b)&63n))); break; }
+        case OP.Halt: return { steps:steps, star:star };
+        default: return { steps:steps, star:star };
+      }
+    }
+    return { steps:steps, star:star };
+  }
+
+  function disassemble(code) {
+    var out = [], pc = 0;
+    while (pc < code.length) {
+      var at = pc, op = code[pc++], nm = OP_NAME[op] || ("OP_" + op), arg = "";
+      if (op === OP.PushI8 || op === OP.LoadLocal || op === OP.StoreLocal || op === OP.IncLocal) arg = " " + code[pc++];
+      else if (op === OP.PushI16 || op === OP.Jmp || op === OP.JmpIfFalse) { arg = " " + ((code[pc]<<8)|code[pc+1]); pc += 2; }
+      else if (op === OP.StoreReg) { arg = " off=" + code[pc] + " sz=" + code[pc+1]; pc += 2; }
+      else if (op === OP.LoadReg) { arg = " off=" + code[pc] + " sz=" + code[pc+1] + (code[pc+2]?" s":" u"); pc += 3; }
+      else if (op === OP.StoreRegIdx) { arg = " off=" + code[pc] + " sz=" + code[pc+1] + " len=" + code[pc+2]; pc += 3; }
+      else if (op === OP.LoadRegIdx) { arg = " off=" + code[pc] + " sz=" + code[pc+1] + " len=" + code[pc+2]; pc += 4; }
+      else if (op === OP.PushI32) { arg = " " + ((code[pc]<<24)|(code[pc+1]<<16)|(code[pc+2]<<8)|code[pc+3]); pc += 4; }
+      else if (op === OP.PushI64) { var u=0n; for(var i=0;i<8;i++) u=(u<<8n)|BigInt(code[pc++]); arg = " " + I64(u); }
+      out.push(("000" + at).slice(-3) + ": " + nm + arg);
+    }
+    return out.join("\n");
+  }
+
+  function compileSource(src) {
+    var prog = parse(tokenize(src));
+    var rep = check(prog);
+    var img = compile(prog, rep);
+    var elemBytes = TYPES[rep.primaryTy][0];
+    var maxPerStripe = Math.max(1, Math.min(2048, Math.floor((2048 - 43 - img.code.length) / elemBytes)));
+    return { img:img, rep:rep, elemBytes:elemBytes, maxPerStripe:maxPerStripe };
+  }
+
+  root.__ORBIT_PLAY = { compileSource:compileSource, executeChunk:executeChunk, disassemble:disassemble, normElem:normElem, readReg:readReg };
+})(typeof window !== "undefined" ? window : globalThis);
+</script>
+
+<script type="text/javascript">
+(function () {
+  var E = window.__ORBIT_PLAY;
+  var PRESETS = {
+    day1: {
+      fmt: "ints",
+      inp: "42 7 42 19 7 42 19 88 7 19 42 7 3 19 42 105 7 19 42 7 88 19",
+      src: [
+        "// AoC 2026 Day 1: Top-3 frequencies in 16 B @reg",
+        "@reg   reg phase: u8 = 0",
+        "@reg   reg max_hi: u8 = 0",
+        "@reg   reg base_id: u16 = 0xFFFF",
+        "@reg   reg cnt: [u8; 12] = 0",
+        "@ocean ring crates: [i64; 2048]",
+        "",
+        "pass INIT_BOUNDS when @reg.phase == 0 {",
+        "    let i = 0; let lo = @reg.base_id; let hi = @reg.max_hi;",
+        "    while i < pkt.len {",
+        "        let v = pkt[i] & 0xFFFF;",
+        "        lo = min(lo, v); hi = max(hi, v >> 4); i += 1;",
+        "    }",
+        "    @reg.base_id = lo; @reg.max_hi = hi;",
+        "    if pkt.is_last { @reg.phase = 1; }",
+        "}",
+        "pass COUNT_BATCH when @reg.phase == 1 {",
+        "    let base = @reg.base_id; let i = 0;",
+        "    while i < pkt.len {",
+        "        let d = (pkt[i] & 0xFFFF) - base;",
+        "        if d >= 0 && d < 12 { @reg.cnt[d] += 1; }",
+        "        i += 1;",
+        "    }",
+        "    if pkt.is_last {",
+        "        let t0 = pkt[0] >> 16; let t1 = pkt[1] >> 16; let t2 = pkt[2] >> 16;",
+        "        let k = 0;",
+        "        while k < 12 {",
+        "            let c = @reg.cnt[k]; @reg.cnt[k] = 0;",
+        "            if c > 0 {",
+        "                let e = (c << 16) | (base + k);",
+        "                if e > t0 { t2 = t1; t1 = t0; t0 = e; }",
+        "                else if e > t1 { t2 = t1; t1 = e; }",
+        "                else if e > t2 { t2 = e; }",
+        "            }",
+        "            k += 1;",
+        "        }",
+        "        pkt[0] = (t0 << 16) | (pkt[0] & 0xFFFF);",
+        "        pkt[1] = (t1 << 16) | (pkt[1] & 0xFFFF);",
+        "        pkt[2] = (t2 << 16) | (pkt[2] & 0xFFFF);",
+        "        let next = base + 12; @reg.base_id = next;",
+        "        if next > ((@reg.max_hi << 4) + 15) {",
+        "            @reg.phase = 255;",
+        "            commit_star(1, (t0 & 0xFFFF) * (t1 & 0xFFFF) * (t2 & 0xFFFF));",
+        "        }",
+        "    }",
+        "}"
+      ].join("\n")
+    },
+    grid: {
+      fmt: "ascii",
+      inp: "..#...#...\n.#..#...#.\n..#...##..\n....#....#\n#..#...#..",
+      src: [
+        "// Packed 1-byte u8 @ocean grid: up to ~1,900 bytes per stripe!",
+        "@reg   reg phase: u8 = 0",
+        "@reg   reg obstacles: u32 = 0",
+        "@ocean ring grid: [u8; 19600]",
+        "",
+        "pass SCAN_GRID when @reg.phase == 0 {",
+        "    let i = 0; let c = 0;",
+        "    while i < pkt.len {",
+        "        if pkt[i] == 35 { c += 1; } // ASCII '#'",
+        "        i += 1;",
+        "    }",
+        "    @reg.obstacles += c;",
+        "    if pkt.is_last {",
+        "        @reg.phase = 255;",
+        "        commit_star(2, @reg.obstacles);",
+        "    }",
+        "}"
+      ].join("\n")
+    },
+    sort: {
+      fmt: "ints",
+      inp: "91 -4 42 7 108 15 63 2 999 -50 18",
+      src: [
+        "// Zero-allocation Shell sort in flight + pkt.total_chunks",
+        "@reg   reg phase: u8 = 0",
+        "@reg   reg best: i64 = -999999",
+        "@ocean ring nums: [i64; 512]",
+        "",
+        "pass SORT_MAX when @reg.phase == 0 {",
+        "    sort_chunk();",
+        "    if pkt.len > 0 {",
+        "        @reg.best = max(@reg.best, pkt[pkt.len - 1]);",
+        "    }",
+        "    if pkt.is_last {",
+        "        @reg.phase = 255;",
+        "        commit_star(3, @reg.best * pkt.total_chunks);",
+        "    }",
+        "}"
+      ].join("\n")
+    },
+    e009: {
+      fmt: "ints",
+      inp: "1 2 3 4",
+      src: [
+        "// Try compiling this! Top-level local RAM is rejected at compile time.",
+        "var secret_ram = 42;",
+        "",
+        "pass NOOP when true {",
+        "    commit_star(1, 0);",
+        "}"
+      ].join("\n")
+    },
+    e042: {
+      fmt: "ints",
+      inp: "1 2 3 4",
+      src: [
+        "// @reg L1 register header holds strictly 16 bytes.",
+        "@reg reg a: i64 = 0",
+        "@reg reg b: [u16; 5] = 0 // 8 + 10 = 18 B -> E042 overflow!",
+        "",
+        "pass NOOP when true {}"
+      ].join("\n")
+    }
+  };
+
+  var srcEl = document.getElementById("src"), inpEl = document.getElementById("inp"), fmtEl = document.getElementById("fmt");
+  var repEl = document.getElementById("report"), disEl = document.getElementById("disasm"), regEl = document.getElementById("regbar");
+  var legEl = document.getElementById("reg-legend"), dotsEl = document.getElementById("sim-dots");
+  var sim = null, timer = null, pid = 1001, kills = 0, animT = 0;
+
+  function parseInput(raw, fmt, ty) {
+    var arr = [];
+    if (fmt === "ascii") { for (var i = 0; i < raw.length; i++) arr.push(E.normElem(ty, BigInt(raw.charCodeAt(i) & 255))); }
+    else {
+      var m = raw.match(/-?\d+/g) || [];
+      for (var j = 0; j < m.length; j++) arr.push(E.normElem(ty, BigInt(m[j])));
+    }
+    return arr;
+  }
+
+  function renderRegs(regs, slots) {
+    var owner = new Array(16).fill(null);
+    for (var i = 0; i < slots.length; i++) {
+      var s = slots[i], tot = s.size * s.len;
+      for (var b = 0; b < tot; b++) owner[s.offset + b] = s.name;
+    }
+    var h = "";
+    for (var j = 0; j < 16; j++) {
+      var hx = ("0" + regs[j].toString(16).toUpperCase()).slice(-2);
+      var cls = "rcell" + (owner[j] ? " used" : "") + (regs[j] ? " nz" : "");
+      h += "<div class=\"" + cls + "\" title=\"" + (owner[j] || "free") + " (byte " + j + ")\">" + hx + "</div>";
+    }
+    regEl.innerHTML = h;
+    var lg = [];
+    for (var k = 0; k < slots.length; k++) {
+      var sl = slots[k];
+      if (sl.isArr) {
+        var vs = []; for (var q = 0; q < sl.len; q++) vs.push(E.readReg(regs, sl.offset + q * sl.size, sl.size, sl.signed).toString());
+        lg.push(sl.name + "=[" + vs.join(",") + "]");
+      } else lg.push(sl.name + "=" + E.readReg(regs, sl.offset, sl.size, sl.signed).toString());
+    }
+    legEl.textContent = lg.join("  ");
+  }
+
+  function renderDots() {
+    if (!sim) { dotsEl.innerHTML = ""; return; }
+    var n = Math.min(12, sim.chunks.length), h = "";
+    for (var i = 0; i < n; i++) {
+      var a = (animT + i / n) * Math.PI * 2;
+      var x = 210 - Math.cos(a) * 170, y = 70 - Math.sin(a) * 48;
+      h += "<circle cx=\"" + x.toFixed(1) + "\" cy=\"" + y.toFixed(1) + "\" r=\"4.5\" fill=\"#33eeff\" stroke=\"#001824\" stroke-width=\"1\"/>";
+    }
+    dotsEl.innerHTML = h;
+  }
+
+  function updateHUD() {
+    if (!sim) return;
+    document.getElementById("m-lap").textContent = "LAP " + sim.lap;
+    document.getElementById("m-chunks").textContent = "CHUNKS " + sim.chunks.length;
+    document.getElementById("m-steps").textContent = "STEPS " + sim.steps;
+    document.getElementById("m-kills").textContent = "KILLS " + kills;
+    document.getElementById("sim-star").textContent = sim.star ? ("STAR #" + sim.star[0] + " = " + sim.star[1].toString()) : "";
+    renderRegs(sim.regs, sim.compiled.rep.regSlots);
+    renderDots();
+  }
+
+  function doCompile() {
+    stop();
+    try {
+      var c = E.compileSource(srcEl.value);
+      var elems = parseInput(inpEl.value, fmtEl.value, c.rep.primaryTy);
+      var chunks = [];
+      for (var i = 0; i < elems.length; i += c.maxPerStripe) chunks.push(elems.slice(i, i + c.maxPerStripe));
+      if (!chunks.length) chunks.push([]);
+      sim = { compiled:c, chunks:chunks, regs:new Uint8Array(c.img.initRegs), lap:0, steps:0, star:null, done:false };
+      var lines = [
+        "check ok: stateless (kill -9 safe)",
+        "  @reg      " + c.rep.regBytes + " / 16 B",
+        "  bytecode  " + c.img.code.length + " / 960 B (" + ((c.img.code.length/9.6).toFixed(1)) + "% of 1 page)",
+        "  packing   " + c.rep.primaryTy + " (" + c.elemBytes + " B/elem, <= " + c.maxPerStripe + " elems/stripe)",
+        "  input     " + elems.length + " item(s) -> " + chunks.length + " orbiting stripe(s)"
+      ];
+      repEl.className = "ok";
+      repEl.textContent = lines.join("\n");
+      disEl.textContent = E.disassemble(c.img.code);
+      document.getElementById("inp-info").textContent = "(" + elems.length + " " + fmtEl.value + " items)";
+      document.getElementById("sim-status").textContent = "COMPILED & STAGED (PID " + pid + ", 0 B RAM)";
+      updateHUD();
+      return true;
+    } catch (errs) {
+      sim = null;
+      repEl.className = "err";
+      repEl.textContent = Array.isArray(errs) ? errs.map(String).join("\n") : String(errs);
+      disEl.textContent = "";
+      renderRegs(new Uint8Array(16), []);
+      dotsEl.innerHTML = "";
+      document.getElementById("sim-status").textContent = "REJECTED BY PHYSICS CHECKER";
+      document.getElementById("sim-star").textContent = "";
+      return false;
+    }
+  }
+
+  function stepLap() {
+    if (!sim && !doCompile()) return;
+    if (sim.done) return;
+    sim.lap++;
+    for (var i = 0; i < sim.chunks.length; i++) {
+      var out = E.executeChunk(sim.compiled.img.code, sim.regs, sim.chunks[i], i, sim.chunks.length, sim.compiled.rep.primaryTy);
+      sim.steps += out.steps;
+      if (out.star) {
+        sim.star = out.star; sim.done = true;
+        document.getElementById("sim-status").textContent = "COMMITTED TO RING 0 IN " + sim.lap + " LAP(S)!";
+        stop(); break;
+      }
+    }
+    if (!sim.done && sim.regs[0] >= 254) {
+      sim.done = true; stop();
+      document.getElementById("sim-status").textContent = "HALTED (phase=" + sim.regs[0] + ")";
+    }
+    animT = (animT + 0.25) % 1;
+    updateHUD();
+  }
+
+  function stop() { if (timer) { clearInterval(timer); timer = null; } }
+  function loadPreset(k) {
+    var p = PRESETS[k];
+    srcEl.value = p.src; inpEl.value = p.inp; fmtEl.value = p.fmt;
+    doCompile();
+  }
+
+  document.getElementById("preset").addEventListener("change", function () { loadPreset(this.value); });
+  document.getElementById("btn-compile").addEventListener("click", doCompile);
+  document.getElementById("btn-reset").addEventListener("click", doCompile);
+  document.getElementById("btn-step").addEventListener("click", function () { stop(); stepLap(); });
+  document.getElementById("btn-run").addEventListener("click", function () {
+    if (!sim || sim.done) { if (!doCompile()) return; }
+    stop();
+    document.getElementById("sim-status").textContent = "ORBITING EARTH (PID " + pid + ", 0 B RAM)...";
+    timer = setInterval(stepLap, 90);
+  });
+  document.getElementById("btn-kill").addEventListener("click", function () {
+    kills++; pid += Math.floor(Math.random() * 90) + 17;
+    var n0 = document.getElementById("n0");
+    n0.setAttribute("fill", "#ff3333");
+    document.getElementById("sim-status").textContent = "SIGKILL #" + kills + "! BLANK ALU RESPAWNED (PID " + pid + ") — 0 BITS LOST";
+    setTimeout(function () { n0.setAttribute("fill", "#ffcc33"); }, 260);
+    updateHUD();
+  });
+  document.getElementById("chk-dis").addEventListener("change", function () {
+    disEl.style.display = this.checked ? "block" : "none";
+  });
+
+  setInterval(function () { if (timer) { animT = (animT + 0.04) % 1; renderDots(); } }, 33);
+  loadPreset("day1");
+})();
+</script>
+</body>
+</html>

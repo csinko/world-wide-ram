@@ -36,6 +36,7 @@ const ASSET_CONTENT_TYPES = {
   0: "text/html; charset=utf-8",
   1: "text/plain; charset=utf-8",
   2: "text/plain; charset=utf-8",
+  3: "text/html; charset=utf-8",
 };
 
 const clients = new Set();
@@ -45,8 +46,8 @@ let cachedStateBuf = Buffer.from("{}");
 let cachedSnapshotSseBuf = Buffer.from("event: snapshot\ndata: {}\n\n");
 
 // Pending HTTP requests waiting for the next passing Ring 2 or Ring 3 ocean wave.
-const waitingAssets = { 0: [], 1: [], 2: [] };
-const inflightWaves = { 0: null, 1: null, 2: null };
+const waitingAssets = { 0: [], 1: [], 2: [], 3: [] };
+const inflightWaves = { 0: null, 1: null, 2: null, 3: null };
 const waitingGuestbook = [];
 const ipCooldown = new Map();
 const GUESTBOOK_GLOBAL_COOLDOWN_MS = 1500;
@@ -79,6 +80,17 @@ const state = {
   guestbookTotal: 0,
   guestbookEntries: [],
   regHex: "00000000000000000000000000000000",
+  rttHistory: [],
+  workspace: {
+    active: false,
+    ringId: 1,
+    chunk: 0,
+    totalChunks: 0,
+    lap: 0,
+    steps: 0,
+    regHex: "00000000000000000000000000000000",
+    lastStepTs: 0,
+  },
   viewers: 0,
   nodeVersions: { 0: 1, 1: 1, 2: 1, 3: 1 },
   recentLogs: [],
@@ -315,7 +327,11 @@ function handleTelemetryEvent(ev) {
       if (ev.healed_this_lap > 0) {
         pushLog(`Reed-Solomon healed ${ev.healed_this_lap} dropped shard(s) on lap #${ev.lap}`, "heal");
       }
-      pendingPulses.push({ t: "hb" });
+      if (ev.rtt_ms > 0) {
+        state.rttHistory.push([ev.rtt_ms, ev.dwell_us || 0, ev.healed_this_lap || 0]);
+        if (state.rttHistory.length > 60) state.rttHistory.shift();
+      }
+      pendingPulses.push({ t: "hb", rtt: ev.rtt_ms || 0, h: ev.healed_this_lap || 0 });
       break;
 
     case "hop":
@@ -382,12 +398,32 @@ function handleTelemetryEvent(ev) {
 
     case "star_committed":
       if (ev.reg_hex) state.regHex = ev.reg_hex;
+      state.workspace.active = false;
+      state.workspace.regHex = ev.reg_hex || state.workspace.regHex;
       const aocLabel = ev.day <= 24 ? `Day ${Math.ceil(ev.day / 2)} Part ${ev.day % 2 === 1 ? 1 : 2}` : `Slot ${ev.day}`;
       pushLog(`Star committed: ${aocLabel} = ${ev.answer} (${ev.steps} steps)`, "star");
       break;
 
     case "workspace_step":
       if (ev.reg_hex) state.regHex = ev.reg_hex;
+      state.workspace = {
+        active: true,
+        ringId: ev.ring_id || 1,
+        chunk: ev.chunk || 0,
+        totalChunks: ev.total_chunks || 1,
+        lap: ev.lap || 0,
+        steps: ev.steps || 0,
+        regHex: ev.reg_hex || state.regHex,
+        lastStepTs: Date.now(),
+      };
+      if (pendingPulses.length < 16) {
+        pendingPulses.push({
+          t: "ws",
+          c: ev.chunk || 0,
+          tc: ev.total_chunks || 1,
+          l: ev.lap || 0,
+        });
+      }
       break;
 
     case "ota_hop":
@@ -493,7 +529,7 @@ setInterval(() => {
 
   // Expire any HTTP requests whose ocean ring has evaporated (>2.5s)
   const now = Date.now();
-  for (const id of [0, 1, 2]) {
+  for (const id of [0, 1, 2, 3]) {
     const queue = waitingAssets[id];
     while (queue.length > 0 && now - queue[0].startedAt > WAVE_TIMEOUT_MS) {
       const w = queue.shift();
@@ -534,6 +570,9 @@ setInterval(() => {
   if (state.webRingAlive && now - state.lastWebWaveTs > FLATLINE_TIMEOUT_MS) {
     state.webRingAlive = false;
     pushLog("Ring 2 web content evaporated (>2.5s without wave)", "kill");
+  }
+  if (state.workspace.active && now - state.workspace.lastStepTs > FLATLINE_TIMEOUT_MS) {
+    state.workspace.active = false;
   }
   refreshCachedBuffers();
   if (clients.size > 0) {
@@ -702,6 +741,8 @@ const server = http.createServer((req, res) => {
     assetId = 1;
   } else if (url === "/orbit.1" || url === "/man/orbit.1") {
     assetId = 2;
+  } else if (url === "/play" || url === "/play.html") {
+    assetId = 3;
   } else if (url === "/" || url === "/index.html") {
     assetId = 0;
     pendingHitDelta += 1;

@@ -7,11 +7,11 @@ use orbit_lang::compile_source;
 use orbit_proto::{
     encode_stripe, parse_hex_sha256, parse_nix_store_path, trace, ControlAction, ControlPayload,
     GuestbookEntry, GuestbookStripe, HeartbeatPayload, MemoryTier, OrbitPacket, OtaWavePayload,
-    PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_RFC, CHAMBER_BIT,
-    DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, MAX_RS_DATA_SHARDS, MAX_RS_PARITY_SHARDS,
-    MAX_RS_SHARD_LEN, OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_EXEC_SERVER,
-    OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT, RING_WORKSPACE_BASE,
-    WEB_CHUNK_MAX_DATA,
+    PacketKind, RouteHop, WebAssetChunk, ASSET_INDEX_HTML, ASSET_MAN, ASSET_PLAY_HTML, ASSET_RFC,
+    CHAMBER_BIT, DEFAULT_STRIPE_LEN, DEFAULT_TOTAL_SHARDS, MAX_HOPS, MAX_RS_DATA_SHARDS,
+    MAX_RS_PARITY_SHARDS, MAX_RS_SHARD_LEN, OTA_FLAG_EXEC_ALU, OTA_FLAG_EXEC_REFLECTOR,
+    OTA_FLAG_EXEC_SERVER, OTA_FLAG_NIX_SWITCH, RING_GUESTBOOK, RING_HEARTBEAT, RING_WEB_CONTENT,
+    RING_WORKSPACE_BASE, WEB_CHUNK_MAX_DATA,
 };
 use orbit_vm::{
     execute_chunk_typed, max_elems_per_stripe, pack_workspace_stripe_typed, ElemEncoding,
@@ -294,6 +294,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     let entry: Option<SocketAddrV4> = cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv)
         .map(|s| s.parse().expect("invalid --entry ip:port"));
     let html_path = arg_val(args, "--html").unwrap_or_else(|| "mission-control/index.html".into());
+    let play_path = arg_val(args, "--play").unwrap_or_else(|| "mission-control/play.html".into());
     let rfc_path = arg_val(args, "--rfc").unwrap_or_else(|| "docs/RFC-0001.txt".into());
     let man_path = arg_val(args, "--man").unwrap_or_else(|| {
         if std::path::Path::new("man/orbit.1.txt").exists() {
@@ -306,11 +307,14 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     let single_chamber = args.iter().any(|a| a == "--single-chamber");
     let chambers: u32 = if single_chamber { 1 } else { 2 };
 
-    let assets = [
+    let mut assets = vec![
         (ASSET_INDEX_HTML, html_path),
         (ASSET_RFC, rfc_path),
         (ASSET_MAN, man_path),
     ];
+    if std::path::Path::new(&play_path).exists() {
+        assets.push((ASSET_PLAY_HTML, play_path));
+    }
 
     let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind publish-web UDP socket");
     let mut total_stripes = 0u32;
