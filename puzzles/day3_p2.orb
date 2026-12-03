@@ -1,0 +1,156 @@
+// Advent of Code 2026 - Day 3, Part 2: Foggy Forest (Rotated Squares)
+//
+// Zero-RAM, kill -9 safe 19-way planetary cooperative Map-Reduce in 16 B @reg!
+// Phase 0 (1 lap):    5-bit delta-encodes '#' trees (0=NOP, 1..30=tree, 31=+30 skip),
+//                     padded to 5-byte (8-symbol) boundaries (~1,000 B total).
+// Phase 1 (~1k lap):  Broadcasts packed bytes (1 B/lap) into every full Ring 1 stripe.
+// Phase 2 (parallel): All worker stripes cooperatively scan (A, B) with O(1) resume
+//                     state (abit, pA, bbit, pB) in @reg + single-pass D->C walk!
+
+@reg   reg phase: u8 = 0
+@reg   reg w:     u8 = 0
+@reg   reg h:     u8 = 0
+@reg   reg a:     u16 = 0
+@reg   reg b:     u16 = 0
+@reg   reg ans:   u16 = 0
+@reg   reg pA:    u16 = 0
+@reg   reg pB:    u16 = 0
+@reg   reg bbit:  u16 = 0
+@ocean ring grid: [u8; 32768]
+
+pass PACK when @reg.phase == 0 {
+  let pos = @reg.a;
+  let prev1 = @reg.b;
+  let w = @reg.w;
+  let bit = 0;
+  let i = 0;
+  while i < pkt.len {
+    let ch = pkt[i];
+    if ch == 10 && !w { w = pos; }
+    if ch > 32 {
+      pos += 1;
+      if ch == 35 {
+        let d = pos - prev1;
+        while d {
+          let v = min(30, d);
+          d -= v;
+          if d { v = 31; }
+          let by = bit >> 3;
+          let sh = bit & 7;
+          if sh { pkt[by] |= v << sh; pkt[by + 1] = v >> (8 - sh); }
+          else { pkt[by] = v; }
+          bit += 5;
+        }
+        prev1 = pos;
+      }
+    }
+    i += 1;
+  }
+
+  let zb = (bit + 7) >> 3;
+  while zb % 5 { pkt[zb] = 0; zb += 1; }
+
+  let solo = pkt.total_chunks == 1;
+  if !solo {
+    let l1 = pkt.len - 1;
+    let tail = l1 - zb;
+    pkt[l1] = zb;
+    while zb { zb -= 1; pkt[tail + zb] = pkt[zb]; }
+  }
+
+  @reg.w = w;
+  @reg.a = pos;
+  @reg.b = prev1;
+  if pkt.is_last {
+    @reg.h = pos / w;
+    @reg.b = 0;
+    @reg.a = zb * solo;
+    @reg.phase = 1 + solo;
+  }
+}
+
+pass BCAST when @reg.phase == 1 {
+  let x = @reg.pA;
+  if x && !pkt.is_last { pkt[@reg.a] = x - 1; }
+  if pkt.idx == @reg.ans {
+    if x { @reg.a += 1; }
+    let l1 = pkt.len - 1;
+    let ln = pkt[l1];
+    if @reg.b < ln {
+      @reg.pA = pkt[l1 - ln + @reg.b] + 1;
+      @reg.b += 1;
+    } else {
+      @reg.b = 0;
+      @reg.pA = 0;
+      @reg.ans = (@reg.ans + 1) * !pkt.is_last;
+      @reg.phase = 1 + pkt.is_last;
+    }
+  }
+}
+
+pass COUNT when @reg.phase == 2 {
+  let gbit = @reg.a << 3;
+  let abit = @reg.b;
+  if (!pkt.is_last || pkt.total_chunks == 1) && abit < gbit {
+    let w = @reg.w;
+    let pA = @reg.pA;
+    let pB = @reg.pB;
+    let bbit = @reg.bbit;
+    let adv = bbit;
+    if !adv { bbit = abit; pB = pA; }
+    let p = pA - 1;
+    let rA = p / w;
+    let cA = p % w;
+    let bud = 0;
+
+    while bbit < gbit && bud < 800 {
+      let by = bbit >> 3;
+      let db = ((pkt[by] | (pkt[by + 1] << 8)) >> (bbit & 7)) & 31;
+      bbit += 5;
+      bud += 1;
+      pB += min(30, db);
+      if !db || db == 31 { continue; }
+      p = pB - 1;
+      let rB = p / w;
+      let cB = p % w;
+      if !adv {
+        adv = 1; abit = bbit; pA = pB; rA = rB; cA = cB;
+        continue;
+      }
+      let dr = rB - rA;
+      let dc = cB - cA;
+      if dc > 0 && cA >= dr && rB + dc < @reg.h {
+        let tgt = pA + dc * w - dr;
+        let tc = tgt + pB - pA;
+        let xbit = abit;
+        let q = pA;
+        if tgt > pB { xbit = bbit; q = pB; }
+        while xbit < gbit && q < tgt {
+          let y2 = xbit >> 3;
+          let v = ((pkt[y2] | (pkt[y2 + 1] << 8)) >> (xbit & 7)) & 31;
+          xbit += 5;
+          bud += 1;
+          q += min(30, v);
+          if q == tgt && v < 31 {
+            if tgt == tc { @reg.ans += 1; break; }
+            tgt = tc;
+          }
+        }
+      }
+    }
+
+    if bbit >= gbit {
+      bbit = 0;
+      if !adv { abit = gbit; }
+    }
+    @reg.b = abit;
+    @reg.pA = pA;
+    @reg.pB = pB;
+    @reg.bbit = bbit;
+  }
+
+  if pkt.is_last && abit >= gbit {
+    @reg.phase = 255;
+    commit_star(6, @reg.ans);
+  }
+}

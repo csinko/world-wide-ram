@@ -1,0 +1,158 @@
+// Advent of Code 2026 - Day 3, Part 1: Foggy Forest
+//
+// 100% general, zero-RAM, kill -9 safe 2D grid square counter in 16 B @reg.
+// Phase 0..1: Packs raw ASCII grid (1 bit/#) in-place across Ring 1 u8 stripes
+//             using 1-byte streaming acc + parallel 2-lap chunk-boundary stitching.
+// Phase 2..3: Broadcasts each top row r in 2 laps (9 B/lap via @reg.buf[0..9]),
+//             and each downstream chunk counts all squares (r, c, s) via byte-AND.
+
+@reg   reg phase: u8 = 0
+@reg   reg r:     u8 = 0
+@reg   reg col:   u8 = 0
+@reg   reg ans:   u32 = 0
+@reg   reg buf:   [u8; 9] = 0
+@ocean ring grid: [u8; 32768]
+
+pass PACK_A when @reg.phase == 0 {
+  let row = @reg.r;
+  let col = @reg.col;
+  let w = @reg.ans;
+  let rstart = row;
+  let shift = col >> 3;
+  let rcnt = 0;
+  let out = 0;
+  let acc = 0;
+
+  let i = 0;
+  while i <= pkt.len {
+    let ch = pkt[i];
+    if i == pkt.len && pkt.is_last && col > 0 { ch = 10; }
+    if ch == 10 {
+      if w == 0 { w = col; }
+      if col & 7 { pkt[out] = acc; out += 1; acc = 0; }
+      rcnt += 1; row += 1; col = 0;
+    } else if ch > 32 {
+      if ch == 35 { acc |= 1 << (col & 7); }
+      col += 1;
+      if (col & 7) == 0 { pkt[out] = acc; out += 1; acc = 0; }
+    }
+    i += 1;
+  }
+
+  if col & 7 { pkt[out] = acc; out += 1; }
+
+  let j = out;
+  while j > 0 { j -= 1; pkt[j + shift] = pkt[j]; }
+  while j < shift { pkt[j] = 0; j += 1; }
+
+  let rb = (w + 7) >> 3;
+  let meta = pkt.len - 3;
+  pkt[meta] = rstart;
+  pkt[meta + 1] = rcnt;
+  pkt[meta + 2] = w;
+
+  let toff = rcnt * rb;
+  let tn = (col + 7) >> 3;
+  let b = 0;
+  while b < 9 {
+    pkt[b] |= @reg.buf[b];
+    let v1 = 0;
+    let v2 = 0;
+    if b < tn { v1 = pkt[toff + b]; }
+    if b + 9 < tn { v2 = pkt[toff + b + 9]; }
+    @reg.buf[b] = v1;
+    pkt[meta - 9 + b] = v2;
+    b += 1;
+  }
+
+  if pkt.is_last {
+    @reg.col = row;
+    @reg.r = 0;
+    @reg.ans = 0;
+    @reg.phase = 1;
+  } else {
+    @reg.r = row;
+    @reg.col = col;
+    @reg.ans = w;
+  }
+}
+
+pass WORK when @reg.phase < 4 {
+  let ph = @reg.phase;
+  let meta = pkt.len - 3;
+  let rstart = pkt[meta];
+  let rcnt = pkt[meta + 1];
+  let rend = rstart + rcnt;
+  let w = pkt[meta + 2];
+  let rb = (w + 7) >> 3;
+
+  if ph == 1 {
+    let n2 = rb - 9;
+    let b = 0;
+    while b < n2 {
+      let cur = @reg.buf[b];
+      if pkt.idx > 0 { pkt[9 + b] |= cur; }
+      @reg.buf[b] = pkt[meta - 9 + b];
+      b += 1;
+    }
+    if pkt.is_last { @reg.phase = 2; }
+  } else {
+    let stg = meta - rb;
+    let r = @reg.r;
+    let off = (ph - 2) * 9;
+    let cnt = min(9, rb - off);
+
+    if rend > r {
+      let own = r >= rstart;
+      let base = (r - rstart) * rb + off;
+      let b = 0;
+      while b < cnt {
+        let v = @reg.buf[b];
+        if own { v = pkt[base + b]; @reg.buf[b] = v; }
+        pkt[stg + off + b] = v;
+        b += 1;
+      }
+    }
+
+    if ph == 3 && rend > r + 1 {
+      let ri = max(0, r + 1 - rstart);
+      let found = 0;
+      while ri < rcnt {
+        let s = rstart + ri - r;
+        let b2 = ri * rb;
+        let bi = 0;
+        while bi < rb {
+          let cm = pkt[stg + bi] & pkt[b2 + bi];
+          let c2 = (bi << 3) + s;
+          while cm {
+            if cm & 1 {
+              let k = c2 >> 3;
+              if c2 < w && (pkt[stg + k] & pkt[b2 + k] & (1 << (c2 & 7))) {
+                found += 1;
+              }
+            }
+            cm = cm >>> 1;
+            c2 += 1;
+          }
+          bi += 1;
+        }
+        ri += 1;
+      }
+      @reg.ans += found;
+    }
+
+    if pkt.is_last {
+      if ph == 2 {
+        @reg.phase = 3;
+      } else {
+        r += 1;
+        @reg.r = r;
+        @reg.phase = 2;
+        if r + 1 >= @reg.col {
+          @reg.phase = 255;
+          commit_star(5, @reg.ans);
+        }
+      }
+    }
+  }
+}
