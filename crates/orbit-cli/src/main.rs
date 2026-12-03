@@ -40,6 +40,7 @@ fn main() {
         "run" => cmd_run(&args[2..]),
         "ignite" => cmd_ignite(&args[2..], &dotenv),
         "publish-web" => cmd_publish_web(&args[2..], &dotenv),
+        "restore-guestbook" => cmd_restore_guestbook(&args[2..], &dotenv),
         "inject" => cmd_inject(&args[2..], &dotenv),
         "deploy-wave" => cmd_deploy_wave(&args[2..], &dotenv),
         "hibernate" => cmd_hibernate(&args[2..], &dotenv),
@@ -399,8 +400,8 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 chamber_bit,
                 &gb_stripe,
                 gb_len,
-                3,
-                3,
+                2,
+                4,
                 now_ms(),
             );
         }
@@ -420,9 +421,62 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
         );
     } else {
         println!(
-            "published {mode} web assets onto Ring 2 ({total_bytes} B across {total_stripes}x{chambers} RS stripes) and guestbook onto Ring 3"
+            "published {mode} web assets onto Ring 2 ({total_bytes} B across {total_stripes}x{chambers} RS stripes) and guestbook onto Ring 3 (2+4 RS)"
         );
     }
+}
+
+fn cmd_restore_guestbook(args: &[String], dotenv: &DotEnv) {
+    let entries_path = arg_val(args, "--entries")
+        .expect("--entries <tsv-file> (ts_ms\\tlap\\tname\\tmsg) is required");
+    let home: SocketAddrV4 = cfg(args, "--home", "ORBIT_HOME", dotenv, "127.0.0.1:9000")
+        .parse()
+        .expect("invalid --home");
+    let route = parse_route_with_home(args, home, dotenv);
+    let entry: Option<SocketAddrV4> = cfg_opt(args, "--entry", "ORBIT_ENTRY", dotenv)
+        .map(|s| s.parse().expect("invalid --entry ip:port"));
+
+    let raw = fs::read_to_string(&entries_path).expect("failed to read entries TSV");
+    let mut gb = GuestbookStripe::default();
+    for line in raw.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.splitn(4, '\t').collect();
+        if parts.len() != 4 {
+            panic!("bad TSV line (expected ts_ms\\tlap\\tname\\tmsg): {line}");
+        }
+        let ts_ms: u64 = parts[0].parse().expect("invalid ts_ms");
+        let lap: u64 = parts[1].parse().expect("invalid lap");
+        let e = GuestbookEntry::sanitized(ts_ms, lap, parts[2].as_bytes(), parts[3].as_bytes())
+            .expect("invalid guestbook entry");
+        gb.push(e);
+    }
+    let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
+    let gb_len = gb.encode(&mut gb_stripe).expect("encode guestbook");
+    let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind UDP socket");
+    for chamber in 0..2u32 {
+        launch_rs_stripe(
+            &sock,
+            &route,
+            entry,
+            RING_GUESTBOOK,
+            MemoryTier::Ocean,
+            chamber << 15,
+            &gb_stripe,
+            gb_len,
+            2,
+            4,
+            now_ms(),
+        );
+        if chamber == 0 {
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+    println!(
+        "restored dual-chamber 2+4 RS Ring 3 guestbook with {} entries",
+        gb.count
+    );
 }
 
 fn cmd_inject(args: &[String], dotenv: &DotEnv) {
