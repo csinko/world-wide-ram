@@ -65,6 +65,21 @@ pub struct Decl {
 }
 
 #[derive(Debug, Clone)]
+pub struct ConstDecl {
+    pub name: String,
+    pub expr: Expr,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct FnDecl {
+    pub name: String,
+    pub params: Vec<String>,
+    pub body: Vec<Stmt>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
 pub struct PassDecl {
     pub name: String,
     pub when_expr: Expr,
@@ -74,7 +89,9 @@ pub struct PassDecl {
 
 #[derive(Debug, Clone)]
 pub struct Program {
+    pub consts: Vec<ConstDecl>,
     pub decls: Vec<Decl>,
+    pub fns: Vec<FnDecl>,
     pub passes: Vec<PassDecl>,
 }
 
@@ -113,6 +130,8 @@ pub enum Expr {
     PktIsLast,
     PktTotal,
     PktGet(Box<Expr>),
+    ScratchLen,
+    ScratchGet(Box<Expr>),
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Call(String, Vec<Expr>),
@@ -147,6 +166,11 @@ pub enum Stmt {
         val: Expr,
         line: usize,
     },
+    AssignScratch {
+        idx: Expr,
+        val: Expr,
+        line: usize,
+    },
     If {
         cond: Expr,
         then_body: Vec<Stmt>,
@@ -156,10 +180,26 @@ pub enum Stmt {
         cond: Expr,
         body: Vec<Stmt>,
     },
+    For {
+        var: String,
+        start: Expr,
+        end: Expr,
+        body: Vec<Stmt>,
+        line: usize,
+    },
     Break {
         line: usize,
     },
     Continue {
+        line: usize,
+    },
+    Return {
+        expr: Expr,
+        line: usize,
+    },
+    CallStmt {
+        name: String,
+        args: Vec<Expr>,
         line: usize,
     },
     CommitStar {

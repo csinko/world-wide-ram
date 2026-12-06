@@ -76,11 +76,15 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_program(&mut self) -> Result<Program, CheckError> {
+        let mut consts = Vec::new();
         let mut decls = Vec::new();
+        let mut fns = Vec::new();
         let mut passes = Vec::new();
 
         while self.peek().kind != TokenKind::Eof {
             match self.peek().kind {
+                TokenKind::KwConst => consts.push(self.parse_const()?),
+                TokenKind::KwFn => fns.push(self.parse_fn()?),
                 TokenKind::AtReg | TokenKind::AtRegional | TokenKind::AtOcean => {
                     decls.push(self.parse_tiered_decl()?);
                 }
@@ -95,6 +99,8 @@ impl<'a> Parser<'a> {
                             | TokenKind::AtReg
                             | TokenKind::AtRegional
                             | TokenKind::AtOcean
+                            | TokenKind::KwConst
+                            | TokenKind::KwFn
                             | TokenKind::KwPass
                     ) {
                         self.bump();
@@ -120,7 +126,50 @@ impl<'a> Parser<'a> {
             }
         }
 
-        Ok(Program { decls, passes })
+        Ok(Program {
+            consts,
+            decls,
+            fns,
+            passes,
+        })
+    }
+
+    fn parse_const(&mut self) -> Result<ConstDecl, CheckError> {
+        let line = self.line();
+        self.expect(&TokenKind::KwConst)?;
+        let name = self.expect_ident()?;
+        self.expect(&TokenKind::Eq)?;
+        let expr = self.parse_expr()?;
+        if self.peek().kind == TokenKind::Semi {
+            self.bump();
+        }
+        Ok(ConstDecl { name, expr, line })
+    }
+
+    fn parse_fn(&mut self) -> Result<FnDecl, CheckError> {
+        let line = self.line();
+        self.expect(&TokenKind::KwFn)?;
+        let name = self.expect_ident()?;
+        self.expect(&TokenKind::LParen)?;
+        let mut params = Vec::new();
+        if self.peek().kind != TokenKind::RParen {
+            loop {
+                params.push(self.expect_ident()?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        let body = self.parse_block()?;
+        Ok(FnDecl {
+            name,
+            params,
+            body,
+            line,
+        })
     }
 
     fn parse_tiered_decl(&mut self) -> Result<Decl, CheckError> {
@@ -273,9 +322,14 @@ impl<'a> Parser<'a> {
             TokenKind::PlusEq => Some(BinOp::Add),
             TokenKind::MinusEq => Some(BinOp::Sub),
             TokenKind::StarEq => Some(BinOp::Mul),
+            TokenKind::SlashEq => Some(BinOp::Div),
+            TokenKind::PercentEq => Some(BinOp::Mod),
             TokenKind::AmpEq => Some(BinOp::BitAnd),
             TokenKind::PipeEq => Some(BinOp::BitOr),
             TokenKind::CaretEq => Some(BinOp::BitXor),
+            TokenKind::ShlEq => Some(BinOp::Shl),
+            TokenKind::ShrEq => Some(BinOp::Shr),
+            TokenKind::UShrEq => Some(BinOp::UShr),
             ref other => {
                 return Err(CheckError::new(
                     "E010",
@@ -286,6 +340,23 @@ impl<'a> Parser<'a> {
         };
         self.bump();
         Ok(op)
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<Expr>, CheckError> {
+        self.expect(&TokenKind::LParen)?;
+        let mut args = Vec::new();
+        if self.peek().kind != TokenKind::RParen {
+            loop {
+                args.push(self.parse_expr()?);
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(&TokenKind::RParen)?;
+        Ok(args)
     }
 
     fn parse_stmt(&mut self) -> Result<Stmt, CheckError> {
@@ -366,6 +437,32 @@ impl<'a> Parser<'a> {
                 let body = self.parse_block()?;
                 Ok(Stmt::While { cond, body })
             }
+            TokenKind::KwFor => {
+                self.bump();
+                let var = self.expect_ident()?;
+                self.expect(&TokenKind::KwIn)?;
+                let start = self.parse_expr()?;
+                self.expect(&TokenKind::DotDot)?;
+                let end = self.parse_expr()?;
+                let body = self.parse_block()?;
+                Ok(Stmt::For {
+                    var,
+                    start,
+                    end,
+                    body,
+                    line,
+                })
+            }
+            TokenKind::KwReturn => {
+                self.bump();
+                let expr = if self.peek().kind == TokenKind::Semi {
+                    Expr::Int(0)
+                } else {
+                    self.parse_expr()?
+                };
+                self.expect(&TokenKind::Semi)?;
+                Ok(Stmt::Return { expr, line })
+            }
             TokenKind::KwBreak => {
                 self.bump();
                 self.expect(&TokenKind::Semi)?;
@@ -421,16 +518,42 @@ impl<'a> Parser<'a> {
                 };
                 Ok(Stmt::AssignPkt { idx, val, line })
             }
-            TokenKind::Ident(name) => {
+            TokenKind::Ident(name) if name == "scratch" => {
                 self.bump();
+                self.expect(&TokenKind::LBracket)?;
+                let idx = self.parse_expr()?;
+                self.expect(&TokenKind::RBracket)?;
                 let compound = self.parse_assign_op()?;
                 let rhs = self.parse_expr()?;
                 self.expect(&TokenKind::Semi)?;
-                let expr = match compound {
-                    Some(op) => Expr::Bin(op, Box::new(Expr::Local(name.clone())), Box::new(rhs)),
+                let val = match compound {
+                    Some(op) => Expr::Bin(
+                        op,
+                        Box::new(Expr::ScratchGet(Box::new(idx.clone()))),
+                        Box::new(rhs),
+                    ),
                     None => rhs,
                 };
-                Ok(Stmt::AssignLocal { name, expr, line })
+                Ok(Stmt::AssignScratch { idx, val, line })
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                if self.peek().kind == TokenKind::LParen {
+                    let args = self.parse_call_args()?;
+                    self.expect(&TokenKind::Semi)?;
+                    Ok(Stmt::CallStmt { name, args, line })
+                } else {
+                    let compound = self.parse_assign_op()?;
+                    let rhs = self.parse_expr()?;
+                    self.expect(&TokenKind::Semi)?;
+                    let expr = match compound {
+                        Some(op) => {
+                            Expr::Bin(op, Box::new(Expr::Local(name.clone())), Box::new(rhs))
+                        }
+                        None => rhs,
+                    };
+                    Ok(Stmt::AssignLocal { name, expr, line })
+                }
             }
             other => Err(CheckError::new(
                 "E017",
@@ -642,22 +765,37 @@ impl<'a> Parser<'a> {
                     ))
                 }
             }
+            TokenKind::Ident(name) if name == "scratch" => {
+                self.bump();
+                if self.peek().kind == TokenKind::Dot {
+                    self.bump();
+                    let prop = self.expect_ident()?;
+                    if prop == "len" {
+                        Ok(Expr::ScratchLen)
+                    } else {
+                        Err(CheckError::new(
+                            "E018",
+                            line,
+                            format!("unknown scratch property 'scratch.{prop}' (valid: len)"),
+                        ))
+                    }
+                } else if self.peek().kind == TokenKind::LBracket {
+                    self.bump();
+                    let idx = self.parse_expr()?;
+                    self.expect(&TokenKind::RBracket)?;
+                    Ok(Expr::ScratchGet(Box::new(idx)))
+                } else {
+                    Err(CheckError::new(
+                        "E019",
+                        line,
+                        "expected 'scratch.len' or 'scratch[idx]'",
+                    ))
+                }
+            }
             TokenKind::Ident(name) => {
                 self.bump();
                 if self.peek().kind == TokenKind::LParen {
-                    self.bump();
-                    let mut args = Vec::new();
-                    if self.peek().kind != TokenKind::RParen {
-                        loop {
-                            args.push(self.parse_expr()?);
-                            if self.peek().kind == TokenKind::Comma {
-                                self.bump();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(&TokenKind::RParen)?;
+                    let args = self.parse_call_args()?;
                     Ok(Expr::Call(name, args))
                 } else {
                     Ok(Expr::Local(name))

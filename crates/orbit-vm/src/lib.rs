@@ -10,7 +10,10 @@ use orbit_lang::Op;
 pub const MAX_ELEMS: usize = 2048;
 pub const MAX_STACK: usize = 64;
 pub const MAX_LOCALS: usize = 32;
-pub const MAX_STEPS: usize = 100_000;
+pub const LOCAL_POOL: usize = 256;
+pub const MAX_CALL_DEPTH: usize = 16;
+pub const SCRATCH_LEN: usize = 1024;
+pub const MAX_STEPS: usize = 500_000;
 
 /// Wire encoding of payload elements inside a Workspace Stripe, stored in bits 2..4 of `flags`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,7 +206,12 @@ pub fn execute_chunk_typed(
     let is_last = (pkt_idx + 1) >= total_chunks;
     let mut stack = [0i64; MAX_STACK];
     let mut sp: usize = 0;
-    let mut locals = [0i64; MAX_LOCALS];
+    let mut locals = [0i64; LOCAL_POOL];
+    let mut fp: usize = 0;
+    let mut call_stack = [(0usize, 0usize); MAX_CALL_DEPTH];
+    let mut csp: usize = 0;
+    // Strictly ephemeral pass-local scratch (zeroed on entry, dropped on return; 0 B persistent RAM).
+    let mut scratch = [0i64; SCRATCH_LEN];
     let mut pc: usize = 0;
     let mut steps: usize = 0;
     let mut committed_star: Option<(u8, i64)> = None;
@@ -226,6 +234,11 @@ pub fn execute_chunk_typed(
             }
         }};
     }
+    macro_rules! lidx {
+        ($slot:expr) => {
+            (fp + ($slot as usize)).min(LOCAL_POOL - 1)
+        };
+    }
 
     while pc < code.len() && steps < MAX_STEPS {
         steps += 1;
@@ -245,7 +258,7 @@ pub fn execute_chunk_typed(
                 if pc >= code.len() {
                     break;
                 }
-                let slot = (code[pc] as usize).min(MAX_LOCALS - 1);
+                let slot = lidx!(code[pc]);
                 pc += 1;
                 push!(locals[slot]);
             }
@@ -253,7 +266,7 @@ pub fn execute_chunk_typed(
                 if pc >= code.len() {
                     break;
                 }
-                let slot = (code[pc] as usize).min(MAX_LOCALS - 1);
+                let slot = lidx!(code[pc]);
                 pc += 1;
                 locals[slot] = pop!();
             }
@@ -445,7 +458,7 @@ pub fn execute_chunk_typed(
                 if pc >= code.len() {
                     break;
                 }
-                let slot = (code[pc] as usize).min(MAX_LOCALS - 1);
+                let slot = lidx!(code[pc]);
                 pc += 1;
                 locals[slot] = locals[slot].wrapping_add(1);
             }
@@ -489,15 +502,1177 @@ pub fn execute_chunk_typed(
                     write_reg(regs, base_off + (idx as usize) * elem_sz, elem_sz, val);
                 }
             }
+            x if x == Op::BitGet as u8 => {
+                let w = pop!().clamp(1, 32) as u32;
+                let bit = pop!();
+                let mut out = 0u64;
+                if bit >= 0 {
+                    let by = (bit as usize) >> 3;
+                    let sh = (bit as u32) & 7;
+                    let bytes_needed = ((sh + w + 7) >> 3) as usize;
+                    for k in 0..bytes_needed {
+                        if by + k < elems.len() {
+                            out |= ((elems[by + k] as u8) as u64) << (k * 8);
+                        }
+                    }
+                    let mask = if w == 32 {
+                        0xFFFF_FFFF
+                    } else {
+                        (1u64 << w) - 1
+                    };
+                    out = (out >> sh) & mask;
+                }
+                push!(out as i64);
+            }
+            x if x == Op::BitSet as u8 => {
+                let val = pop!() as u64;
+                let w = pop!().clamp(1, 32) as u32;
+                let bit = pop!();
+                if bit >= 0 {
+                    let by = (bit as usize) >> 3;
+                    let sh = (bit as u32) & 7;
+                    let mask = if w == 32 {
+                        0xFFFF_FFFF
+                    } else {
+                        (1u64 << w) - 1
+                    };
+                    let bytes_needed = ((sh + w + 7) >> 3) as usize;
+                    let mut cur = 0u64;
+                    for k in 0..bytes_needed {
+                        if by + k < elems.len() {
+                            cur |= ((elems[by + k] as u8) as u64) << (k * 8);
+                        }
+                    }
+                    cur = (cur & !(mask << sh)) | ((val & mask) << sh);
+                    for k in 0..bytes_needed {
+                        if by + k < elems.len() {
+                            elems[by + k] = enc.normalize(((cur >> (k * 8)) & 0xFF) as i64);
+                        }
+                    }
+                }
+            }
+            x if x == Op::RegLoad as u8 => {
+                let len = pop!().clamp(0, 16) as usize;
+                let pkt_off = pop!();
+                let reg_off = pop!();
+                if pkt_off >= 0 && reg_off >= 0 {
+                    let (po, ro) = (pkt_off as usize, reg_off as usize);
+                    for k in 0..len {
+                        if ro + k < 16 && po + k < elems.len() {
+                            regs[ro + k] = elems[po + k] as u8;
+                        }
+                    }
+                }
+            }
+            x if x == Op::RegStore as u8 => {
+                let len = pop!().clamp(0, 16) as usize;
+                let pkt_off = pop!();
+                let reg_off = pop!();
+                if pkt_off >= 0 && reg_off >= 0 {
+                    let (po, ro) = (pkt_off as usize, reg_off as usize);
+                    for k in 0..len {
+                        if ro + k < 16 && po + k < elems.len() {
+                            elems[po + k] = enc.normalize(regs[ro + k] as i64);
+                        }
+                    }
+                }
+            }
+            x if x == Op::SortRange as u8 => {
+                let len = pop!();
+                let start = pop!();
+                if let Some((s, e)) = clamp_range(start, len, elems.len()) {
+                    shell_sort_in_place(&mut elems[s..e]);
+                }
+            }
+            x if x == Op::BSearch as u8 => {
+                let target = pop!();
+                let len = pop!();
+                let start = pop!();
+                let res = clamp_range(start, len, elems.len())
+                    .and_then(|(s, e)| {
+                        elems[s..e]
+                            .binary_search(&target)
+                            .ok()
+                            .map(|i| (s + i) as i64)
+                    })
+                    .unwrap_or(-1);
+                push!(res);
+            }
+            x if x == Op::Find as u8 => {
+                let val = pop!();
+                let len = pop!();
+                let start = pop!();
+                let res = clamp_range(start, len, elems.len())
+                    .and_then(|(s, e)| {
+                        elems[s..e]
+                            .iter()
+                            .position(|&v| v == val)
+                            .map(|i| (s + i) as i64)
+                    })
+                    .unwrap_or(-1);
+                push!(res);
+            }
+            x if x == Op::Count as u8 => {
+                let val = pop!();
+                let len = pop!();
+                let start = pop!();
+                let res = clamp_range(start, len, elems.len())
+                    .map(|(s, e)| elems[s..e].iter().filter(|&&v| v == val).count() as i64)
+                    .unwrap_or(0);
+                push!(res);
+            }
+            x if x == Op::Sum as u8 => {
+                let len = pop!();
+                let start = pop!();
+                let res = clamp_range(start, len, elems.len())
+                    .map(|(s, e)| elems[s..e].iter().fold(0i64, |acc, &v| acc.wrapping_add(v)))
+                    .unwrap_or(0);
+                push!(res);
+            }
+            x if x == Op::Fill as u8 => {
+                let val = enc.normalize(pop!());
+                let len = pop!();
+                let start = pop!();
+                if let Some((s, e)) = clamp_range(start, len, elems.len()) {
+                    elems[s..e].fill(val);
+                }
+            }
+            x if x == Op::Copy as u8 => {
+                let len = pop!();
+                let src = pop!();
+                let dst = pop!();
+                if len > 0 && src >= 0 && dst >= 0 {
+                    let (s, d, n) = (src as usize, dst as usize, len as usize);
+                    if s < elems.len() && d < elems.len() {
+                        let avail = n.min(elems.len() - s).min(elems.len() - d);
+                        elems.copy_within(s..s + avail, d);
+                    }
+                }
+            }
+            x if x == Op::Hash as u8 => {
+                let len = pop!();
+                let start = pop!();
+                let mut h = 0xcbf2_9ce4_8422_2325u64;
+                if let Some((s, e)) = clamp_range(start, len, elems.len()) {
+                    for &v in &elems[s..e] {
+                        for b in v.to_be_bytes() {
+                            h ^= b as u64;
+                            h = h.wrapping_mul(0x0000_0100_0000_01B3);
+                        }
+                    }
+                }
+                push!(h as i64);
+            }
+            x if x == Op::ParseInt as u8 => {
+                let start = pop!();
+                push!(parse_int_at(elems, start).0);
+            }
+            x if x == Op::IntEnd as u8 => {
+                let start = pop!();
+                push!(parse_int_at(elems, start).1);
+            }
+            x if x == Op::PopCnt as u8 => {
+                let a = pop!();
+                push!((a as u64).count_ones() as i64);
+            }
+            x if x == Op::Ctz as u8 => {
+                let a = pop!();
+                push!((a as u64).trailing_zeros() as i64);
+            }
+            x if x == Op::Clz as u8 => {
+                let a = pop!();
+                push!((a as u64).leading_zeros() as i64);
+            }
+            x if x == Op::Gcd as u8 => {
+                let (b, a) = (pop!(), pop!());
+                push!(gcd_u64(a.unsigned_abs(), b.unsigned_abs()) as i64);
+            }
+            x if x == Op::ModPow as u8 => {
+                let (m, e, b) = (pop!(), pop!(), pop!());
+                push!(mod_pow(b, e, m));
+            }
+            x if x == Op::Clamp as u8 => {
+                let (hi, lo, x_val) = (pop!(), pop!(), pop!());
+                push!(if lo <= hi { x_val.clamp(lo, hi) } else { x_val });
+            }
+            x if x == Op::ScratchGet as u8 => {
+                let idx = pop!();
+                let val = if idx >= 0 && (idx as usize) < SCRATCH_LEN {
+                    scratch[idx as usize]
+                } else {
+                    0
+                };
+                push!(val);
+            }
+            x if x == Op::ScratchSet as u8 => {
+                let val = pop!();
+                let idx = pop!();
+                if idx >= 0 && (idx as usize) < SCRATCH_LEN {
+                    scratch[idx as usize] = val;
+                }
+            }
+            x if x == Op::ScratchFill as u8 => {
+                let val = pop!();
+                let len = pop!();
+                let start = pop!();
+                if let Some((s, e)) = clamp_range(start, len, SCRATCH_LEN) {
+                    scratch[s..e].fill(val);
+                }
+            }
+            x if x == Op::ScratchSort as u8 => {
+                let len = pop!();
+                let start = pop!();
+                if let Some((s, e)) = clamp_range(start, len, SCRATCH_LEN) {
+                    shell_sort_in_place(&mut scratch[s..e]);
+                }
+            }
+            x if x == Op::ScratchBSearch as u8 => {
+                let target = pop!();
+                let len = pop!();
+                let start = pop!();
+                let res = clamp_range(start, len, SCRATCH_LEN)
+                    .and_then(|(s, e)| {
+                        scratch[s..e]
+                            .binary_search(&target)
+                            .ok()
+                            .map(|i| (s + i) as i64)
+                    })
+                    .unwrap_or(-1);
+                push!(res);
+            }
+            x if x == Op::Call as u8 => {
+                if pc + 4 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                let argc = code[pc + 2] as usize;
+                let caller_slots = code[pc + 3] as usize;
+                pc += 4;
+                if csp >= MAX_CALL_DEPTH {
+                    break;
+                }
+                let new_fp = fp + caller_slots;
+                if new_fp + argc >= LOCAL_POOL {
+                    break;
+                }
+                call_stack[csp] = (pc, fp);
+                csp += 1;
+                for a in (0..argc).rev() {
+                    locals[new_fp + a] = pop!();
+                }
+                fp = new_fp;
+                pc = target;
+            }
+            x if x == Op::Ret as u8 => {
+                let rv = pop!();
+                if csp == 0 {
+                    break;
+                }
+                csp -= 1;
+                let (ret_pc, old_fp) = call_stack[csp];
+                fp = old_fp;
+                pc = ret_pc;
+                push!(rv);
+            }
+            x if x == Op::DecLocal as u8 => {
+                if pc >= code.len() {
+                    break;
+                }
+                let slot = lidx!(code[pc]);
+                pc += 1;
+                locals[slot] = locals[slot].wrapping_sub(1);
+            }
+            x if x == Op::AddLocalImm as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let slot = lidx!(code[pc]);
+                let imm = (code[pc + 1] as i8) as i64;
+                pc += 2;
+                locals[slot] = locals[slot].wrapping_add(imm);
+            }
+            x if (Op::LoadLocal0 as u8..=Op::LoadLocal7 as u8).contains(&x) => {
+                let slot = lidx!(x - Op::LoadLocal0 as u8);
+                push!(locals[slot]);
+            }
+            x if (Op::StoreLocal0 as u8..=Op::StoreLocal7 as u8).contains(&x) => {
+                let slot = lidx!(x - Op::StoreLocal0 as u8);
+                locals[slot] = pop!();
+            }
+            x if x == Op::LoadPktLocal as u8 => {
+                if pc >= code.len() {
+                    break;
+                }
+                let slot = lidx!(code[pc]);
+                pc += 1;
+                let idx = locals[slot];
+                let val = if idx >= 0 && (idx as usize) < elems.len() {
+                    elems[idx as usize]
+                } else {
+                    0
+                };
+                push!(val);
+            }
+            x if x == Op::JmpIfGe as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                let (b, a) = (pop!(), pop!());
+                if a >= b {
+                    pc = target;
+                }
+            }
+            x if x == Op::JmpIfGt as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                let (b, a) = (pop!(), pop!());
+                if a > b {
+                    pc = target;
+                }
+            }
+            x if x == Op::JmpIfLe as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                let (b, a) = (pop!(), pop!());
+                if a <= b {
+                    pc = target;
+                }
+            }
+            x if x == Op::JmpIfLt as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                let (b, a) = (pop!(), pop!());
+                if a < b {
+                    pc = target;
+                }
+            }
+            x if x == Op::JmpIfNe as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                let (b, a) = (pop!(), pop!());
+                if a != b {
+                    pc = target;
+                }
+            }
+            x if x == Op::JmpIfEq as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                let (b, a) = (pop!(), pop!());
+                if a == b {
+                    pc = target;
+                }
+            }
+            x if x == Op::JmpIfTrue as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let target = u16::from_be_bytes([code[pc], code[pc + 1]]) as usize;
+                pc += 2;
+                if pop!() != 0 {
+                    pc = target;
+                }
+            }
+            x if x == Op::ScratchBitGet as u8 => {
+                let bit = pop!();
+                let val = if bit >= 0 && (bit as usize) < SCRATCH_LEN * 64 {
+                    let b = bit as usize;
+                    ((scratch[b >> 6] as u64) >> (b & 63)) & 1
+                } else {
+                    0
+                };
+                push!(val as i64);
+            }
+            x if x == Op::ScratchBitSet as u8 => {
+                let val = pop!();
+                let bit = pop!();
+                if bit >= 0 && (bit as usize) < SCRATCH_LEN * 64 {
+                    let b = bit as usize;
+                    let mask = 1u64 << (b & 63);
+                    let w = scratch[b >> 6] as u64;
+                    scratch[b >> 6] = (if val != 0 { w | mask } else { w & !mask }) as i64;
+                }
+            }
+            x if x == Op::Pop as u8 => {
+                let _ = pop!();
+            }
+            x if x == Op::ScratchBfs as u8 => {
+                let (goal, start, h, w) = (pop!(), pop!(), pop!(), pop!());
+                push!(scratch_bfs(&scratch, w, h, start, goal));
+            }
+            x if x == Op::ScratchFlood as u8 => {
+                let (start, h, w) = (pop!(), pop!(), pop!());
+                push!(scratch_flood(&mut scratch, w, h, start));
+            }
+            x if x == Op::ScratchNbr4 as u8 => {
+                let (c, r, h, w) = (pop!(), pop!(), pop!(), pop!());
+                push!(scratch_nbr4(&scratch, w, h, r, c));
+            }
+            x if x == Op::ScratchNbr8 as u8 => {
+                let (c, r, h, w) = (pop!(), pop!(), pop!(), pop!());
+                push!(scratch_nbr8(&scratch, w, h, r, c));
+            }
+            x if x == Op::ScratchLifeStep as u8 => {
+                let (survive, birth, h, w) = (pop!(), pop!(), pop!(), pop!());
+                push!(scratch_life_step(
+                    &mut scratch,
+                    w,
+                    h,
+                    birth as u32,
+                    survive as u32
+                ));
+            }
+            x if x == Op::HeapPush as u8 => {
+                let (val, len, base) = (pop!(), pop!(), pop!());
+                push!(scratch_heap_push(&mut scratch, base, len, val));
+            }
+            x if x == Op::HeapPop as u8 => {
+                let (len, base) = (pop!(), pop!());
+                push!(scratch_heap_pop(&mut scratch, base, len));
+            }
+            x if x == Op::DsuInit as u8 => {
+                let (n, base) = (pop!(), pop!());
+                if let Some((s, e)) = clamp_range(base, n, SCRATCH_LEN) {
+                    scratch[s..e].fill(-1);
+                }
+            }
+            x if x == Op::DsuFind as u8 => {
+                let (x_node, base) = (pop!(), pop!());
+                push!(scratch_dsu_find(&mut scratch, base, x_node));
+            }
+            x if x == Op::DsuUnion as u8 => {
+                let (b, a, base) = (pop!(), pop!(), pop!());
+                push!(scratch_dsu_union(&mut scratch, base, a, b));
+            }
+            x if x == Op::ParseAllInts as u8 => {
+                let (len, start, dst) = (pop!(), pop!(), pop!());
+                push!(parse_all_ints(elems, &mut scratch, dst, start, len));
+            }
+            x if x == Op::FindSeq as u8 => {
+                let (s_len, s_off, len, start) = (pop!(), pop!(), pop!(), pop!());
+                push!(find_seq(elems, &scratch, start, len, s_off, s_len));
+            }
+            x if x == Op::PackBits as u8 => {
+                let match_val = pop!();
+                push!(pack_ascii_bits_to_scratch(elems, &mut scratch, match_val));
+            }
+            x if x == Op::ISqrt as u8 => {
+                let v = pop!();
+                push!(if v <= 0 {
+                    0
+                } else {
+                    isqrt_u64(v as u64) as i64
+                });
+            }
+            x if x == Op::Lcm as u8 => {
+                let (b, a) = (pop!(), pop!());
+                let (ua, ub) = (a.unsigned_abs(), b.unsigned_abs());
+                let res = if ua == 0 || ub == 0 {
+                    0
+                } else {
+                    (ua / gcd_u64(ua, ub)).wrapping_mul(ub)
+                };
+                push!(res as i64);
+            }
+            x if x == Op::ModInv as u8 => {
+                let (m, a) = (pop!(), pop!());
+                push!(mod_inv(a, m));
+            }
+            x if x == Op::MulMod as u8 => {
+                let (m, b, a) = (pop!(), pop!(), pop!());
+                let res = if m <= 0 {
+                    0
+                } else {
+                    let um = m as u128;
+                    let ua = (a as i128).rem_euclid(m as i128) as u128;
+                    let ub = (b as i128).rem_euclid(m as i128) as u128;
+                    ((ua * ub) % um) as i64
+                };
+                push!(res);
+            }
+            x if x == Op::BitRev as u8 => {
+                let (bits, v) = (pop!(), pop!());
+                let n = bits.clamp(0, 64) as u32;
+                let res = if n == 0 {
+                    0
+                } else if n == 64 {
+                    (v as u64).reverse_bits() as i64
+                } else {
+                    ((v as u64).reverse_bits() >> (64 - n)) as i64
+                };
+                push!(res);
+            }
+            x if x == Op::MinRange as u8 => {
+                let (len, start) = (pop!(), pop!());
+                let res = clamp_range(start, len, elems.len())
+                    .and_then(|(s, e)| elems[s..e].iter().copied().min())
+                    .unwrap_or(0);
+                push!(res);
+            }
+            x if x == Op::MaxRange as u8 => {
+                let (len, start) = (pop!(), pop!());
+                let res = clamp_range(start, len, elems.len())
+                    .and_then(|(s, e)| elems[s..e].iter().copied().max())
+                    .unwrap_or(0);
+                push!(res);
+            }
+            x if (Op::LoadLocal8 as u8..=Op::LoadLocal15 as u8).contains(&x) => {
+                let slot = lidx!(8 + (x - Op::LoadLocal8 as u8));
+                push!(locals[slot]);
+            }
+            x if (Op::StoreLocal8 as u8..=Op::StoreLocal15 as u8).contains(&x) => {
+                let slot = lidx!(8 + (x - Op::StoreLocal8 as u8));
+                locals[slot] = pop!();
+            }
+            x if x == Op::LoadRegFast as u8 => {
+                if pc >= code.len() {
+                    break;
+                }
+                let meta = code[pc];
+                pc += 1;
+                let off = (meta & 0x0F) as usize;
+                let sz = 1usize << ((meta >> 4) & 0x03);
+                let signed = (meta & 0x40) != 0;
+                push!(read_reg(regs, off, sz, signed));
+            }
+            x if x == Op::StoreRegFast as u8 => {
+                if pc >= code.len() {
+                    break;
+                }
+                let meta = code[pc];
+                pc += 1;
+                let off = (meta & 0x0F) as usize;
+                let sz = 1usize << ((meta >> 4) & 0x03);
+                let val = pop!();
+                write_reg(regs, off, sz, val);
+            }
+            x if x == Op::PushU16 as u8 => {
+                if pc + 2 > code.len() {
+                    break;
+                }
+                let val = u16::from_be_bytes([code[pc], code[pc + 1]]) as i64;
+                pc += 2;
+                push!(val);
+            }
+            x if (Op::Push2 as u8..=Op::Push8 as u8).contains(&x) => {
+                push!((2 + (x - Op::Push2 as u8)) as i64);
+            }
+            x if x == Op::JmpBack as u8 => {
+                if pc >= code.len() {
+                    break;
+                }
+                let back = code[pc] as usize;
+                pc = (pc + 1).saturating_sub(back);
+            }
+            x if x == Op::LoadScratchLocal as u8 => {
+                if pc >= code.len() {
+                    break;
+                }
+                let slot = lidx!(code[pc]);
+                pc += 1;
+                let idx = locals[slot];
+                let val = if idx >= 0 && (idx as usize) < SCRATCH_LEN {
+                    scratch[idx as usize]
+                } else {
+                    0
+                };
+                push!(val);
+            }
+            x if x == Op::ScratchBitCount as u8 => {
+                let (len, start) = (pop!(), pop!());
+                push!(scratch_bit_count(&scratch, start, len));
+            }
             x if x == Op::Halt as u8 => break,
             _ => break,
         }
     }
 
+    // Explicitly wipe ephemeral scratch before returning (0 B persistent RAM invariant).
+    scratch.fill(0);
+
     ExecOutcome {
         steps,
         committed_star,
     }
+}
+
+fn clamp_range(start: i64, len: i64, cap: usize) -> Option<(usize, usize)> {
+    if start < 0 || len <= 0 {
+        return None;
+    }
+    let s = start as usize;
+    if s >= cap {
+        return None;
+    }
+    let e = s.saturating_add(len as usize).min(cap);
+    (e > s).then_some((s, e))
+}
+
+fn parse_int_at(elems: &[i64], start: i64) -> (i64, i64) {
+    if start < 0 || (start as usize) >= elems.len() {
+        return (0, start.max(0));
+    }
+    let mut i = start as usize;
+    let neg = if elems[i] == b'-' as i64
+        && i + 1 < elems.len()
+        && (b'0' as i64..=b'9' as i64).contains(&elems[i + 1])
+    {
+        i += 1;
+        true
+    } else {
+        false
+    };
+    let mut val = 0i64;
+    while i < elems.len() {
+        let ch = elems[i];
+        if (b'0' as i64..=b'9' as i64).contains(&ch) {
+            val = val.wrapping_mul(10).wrapping_add(ch - b'0' as i64);
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    (if neg { val.wrapping_neg() } else { val }, i as i64)
+}
+
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a
+}
+
+fn mod_pow(base: i64, exp: i64, modulus: i64) -> i64 {
+    if modulus <= 0 || exp < 0 {
+        return 0;
+    }
+    let m = modulus as u128;
+    let mut b = ((base as i128).rem_euclid(m as i128)) as u128;
+    let mut e = exp as u64;
+    let mut res = 1u128 % m;
+    while e > 0 {
+        if (e & 1) != 0 {
+            res = (res * b) % m;
+        }
+        b = (b * b) % m;
+        e >>= 1;
+    }
+    res as i64
+}
+
+fn isqrt_u64(n: u64) -> u64 {
+    if n < 2 {
+        return n;
+    }
+    let mut x = 1u64 << ((64 - n.leading_zeros()).div_ceil(2));
+    loop {
+        let nx = (x + n / x) >> 1;
+        if nx >= x {
+            return x;
+        }
+        x = nx;
+    }
+}
+
+fn mod_inv(a: i64, m: i64) -> i64 {
+    if m <= 1 {
+        return -1;
+    }
+    let (mut t, mut new_t) = (0i128, 1i128);
+    let (mut r, mut new_r) = (m as i128, (a as i128).rem_euclid(m as i128));
+    while new_r != 0 {
+        let q = r / new_r;
+        let next_t = t - q * new_t;
+        t = new_t;
+        new_t = next_t;
+        let next_r = r - q * new_r;
+        r = new_r;
+        new_r = next_r;
+    }
+    if r != 1 {
+        return -1;
+    }
+    t.rem_euclid(m as i128) as i64
+}
+
+#[inline]
+fn sbit_read(scratch: &[i64; SCRATCH_LEN], bit: usize) -> bool {
+    (((scratch[bit >> 6] as u64) >> (bit & 63)) & 1) != 0
+}
+
+#[inline]
+fn sbit_write(scratch: &mut [i64; SCRATCH_LEN], bit: usize, val: bool) {
+    let mask = 1u64 << (bit & 63);
+    let w = scratch[bit >> 6] as u64;
+    scratch[bit >> 6] = (if val { w | mask } else { w & !mask }) as i64;
+}
+
+fn scratch_bit_count(scratch: &[i64; SCRATCH_LEN], start: i64, len: i64) -> i64 {
+    let cap = SCRATCH_LEN * 64;
+    let Some((s, e)) = clamp_range(start, len, cap) else {
+        return 0;
+    };
+    let w0 = s >> 6;
+    let w1 = (e - 1) >> 6;
+    if w0 == w1 {
+        let shift = s & 63;
+        let bits = e - s;
+        let mask = if bits == 64 {
+            u64::MAX
+        } else {
+            ((1u64 << bits) - 1) << shift
+        };
+        return ((scratch[w0] as u64) & mask).count_ones() as i64;
+    }
+    let mut total = ((scratch[w0] as u64) >> (s & 63)).count_ones() as i64;
+    for w in &scratch[(w0 + 1)..w1] {
+        total += (*w as u64).count_ones() as i64;
+    }
+    let tail_bits = e & 63;
+    let tail_mask = if tail_bits == 0 {
+        u64::MAX
+    } else {
+        (1u64 << tail_bits) - 1
+    };
+    total += ((scratch[w1] as u64) & tail_mask).count_ones() as i64;
+    total
+}
+
+fn scratch_nbr4(scratch: &[i64; SCRATCH_LEN], w: i64, h: i64, r: i64, c: i64) -> i64 {
+    if w <= 0 || h <= 0 || r < 0 || c < 0 || r >= h || c >= w {
+        return 0;
+    }
+    let (wu, hu, ru, cu) = (w as usize, h as usize, r as usize, c as usize);
+    if wu.saturating_mul(hu) > SCRATCH_LEN * 64 {
+        return 0;
+    }
+    let mut cnt = 0i64;
+    if ru > 0 && sbit_read(scratch, (ru - 1) * wu + cu) {
+        cnt += 1;
+    }
+    if ru + 1 < hu && sbit_read(scratch, (ru + 1) * wu + cu) {
+        cnt += 1;
+    }
+    if cu > 0 && sbit_read(scratch, ru * wu + cu - 1) {
+        cnt += 1;
+    }
+    if cu + 1 < wu && sbit_read(scratch, ru * wu + cu + 1) {
+        cnt += 1;
+    }
+    cnt
+}
+
+fn scratch_nbr8(scratch: &[i64; SCRATCH_LEN], w: i64, h: i64, r: i64, c: i64) -> i64 {
+    if w <= 0 || h <= 0 || r < 0 || c < 0 || r >= h || c >= w {
+        return 0;
+    }
+    let (wu, hu, ru, cu) = (w as usize, h as usize, r as usize, c as usize);
+    if wu.saturating_mul(hu) > SCRATCH_LEN * 64 {
+        return 0;
+    }
+    let r0 = ru.saturating_sub(1);
+    let r1 = (ru + 1).min(hu - 1);
+    let c0 = cu.saturating_sub(1);
+    let c1 = (cu + 1).min(wu - 1);
+    let mut cnt = 0i64;
+    for rr in r0..=r1 {
+        let row = rr * wu;
+        for cc in c0..=c1 {
+            if (rr != ru || cc != cu) && sbit_read(scratch, row + cc) {
+                cnt += 1;
+            }
+        }
+    }
+    cnt
+}
+
+fn scratch_life_step(
+    scratch: &mut [i64; SCRATCH_LEN],
+    w: i64,
+    h: i64,
+    birth_mask: u32,
+    survive_mask: u32,
+) -> i64 {
+    if w <= 0 || h <= 0 {
+        return 0;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let total = wu.saturating_mul(hu);
+    if total == 0 || total > SCRATCH_LEN * 64 {
+        return 0;
+    }
+    let mut next = [0u64; SCRATCH_LEN];
+    let mut changed = 0i64;
+    for r in 0..hu {
+        let r0 = r.saturating_sub(1);
+        let r1 = (r + 1).min(hu - 1);
+        let base = r * wu;
+        for c in 0..wu {
+            let c0 = c.saturating_sub(1);
+            let c1 = (c + 1).min(wu - 1);
+            let mut n = 0u32;
+            for rr in r0..=r1 {
+                let row = rr * wu;
+                for cc in c0..=c1 {
+                    if (rr != r || cc != c) && sbit_read(scratch, row + cc) {
+                        n += 1;
+                    }
+                }
+            }
+            let idx = base + c;
+            let alive = sbit_read(scratch, idx);
+            let will_live = if alive {
+                ((survive_mask >> n) & 1) != 0
+            } else {
+                ((birth_mask >> n) & 1) != 0
+            };
+            if will_live {
+                next[idx >> 6] |= 1u64 << (idx & 63);
+            }
+            if will_live != alive {
+                changed += 1;
+            }
+        }
+    }
+    let words = total.div_ceil(64);
+    for i in 0..words {
+        scratch[i] = next[i] as i64;
+    }
+    changed
+}
+
+/// 4-neighbor BFS on the ephemeral 65,536-bit `sbit` grid (1 = wall, 0 = open).
+/// If `goal >= 0`, returns shortest path length or `-1` if unreachable.
+/// If `goal < 0`, returns total reachable open cell count from `start`.
+fn scratch_bfs(scratch: &[i64; SCRATCH_LEN], w: i64, h: i64, start: i64, goal: i64) -> i64 {
+    if w <= 0 || h <= 0 || start < 0 {
+        return -1;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let total = wu.saturating_mul(hu);
+    if total == 0 || total > SCRATCH_LEN * 64 || (start as usize) >= total {
+        return -1;
+    }
+    let su = start as usize;
+    if sbit_read(scratch, su) {
+        return if goal < 0 { 0 } else { -1 };
+    }
+    if goal >= 0 && su == goal as usize {
+        return 0;
+    }
+    const QCAP: usize = 8192;
+    let mut visited = [0u64; SCRATCH_LEN];
+    let mut q = [0u16; QCAP];
+    let (mut head, mut tail, mut qlen) = (0usize, 0usize, 0usize);
+    visited[su >> 6] |= 1u64 << (su & 63);
+    q[tail] = su as u16;
+    tail = (tail + 1) & (QCAP - 1);
+    qlen += 1;
+    let mut dist = 0i64;
+    let mut reached = 1i64;
+
+    while qlen > 0 {
+        let level = qlen;
+        dist += 1;
+        for _ in 0..level {
+            let cur = q[head] as usize;
+            head = (head + 1) & (QCAP - 1);
+            qlen -= 1;
+            let (r, c) = (cur / wu, cur % wu);
+            let nbrs = [
+                if r > 0 { Some(cur - wu) } else { None },
+                if r + 1 < hu { Some(cur + wu) } else { None },
+                if c > 0 { Some(cur - 1) } else { None },
+                if c + 1 < wu { Some(cur + 1) } else { None },
+            ];
+            for nb in nbrs.into_iter().flatten() {
+                let mask = 1u64 << (nb & 63);
+                if (visited[nb >> 6] & mask) != 0 || sbit_read(scratch, nb) {
+                    continue;
+                }
+                if goal >= 0 && nb == goal as usize {
+                    return dist;
+                }
+                visited[nb >> 6] |= mask;
+                reached += 1;
+                if qlen < QCAP {
+                    q[tail] = nb as u16;
+                    tail = (tail + 1) & (QCAP - 1);
+                    qlen += 1;
+                }
+            }
+        }
+    }
+    if goal < 0 {
+        reached
+    } else {
+        -1
+    }
+}
+
+/// Flood-fills the 4-connected region matching `sbit[start]`, flips every visited cell's bit
+/// (so repeated scans never revisit an island), and returns `(area << 32) | perimeter`.
+fn scratch_flood(scratch: &mut [i64; SCRATCH_LEN], w: i64, h: i64, start: i64) -> i64 {
+    if w <= 0 || h <= 0 || start < 0 {
+        return 0;
+    }
+    let (wu, hu) = (w as usize, h as usize);
+    let total = wu.saturating_mul(hu);
+    if total == 0 || total > SCRATCH_LEN * 64 || (start as usize) >= total {
+        return 0;
+    }
+    let su = start as usize;
+    let target = sbit_read(scratch, su);
+    const SCAP: usize = 8192;
+    let mut visited = [0u64; SCRATCH_LEN];
+    let mut st = [0u16; SCAP];
+    let mut sp = 0usize;
+    visited[su >> 6] |= 1u64 << (su & 63);
+    st[sp] = su as u16;
+    sp += 1;
+    let mut area = 0u64;
+    let mut perim = 0u64;
+
+    while sp > 0 {
+        sp -= 1;
+        let cur = st[sp] as usize;
+        area += 1;
+        let (r, c) = (cur / wu, cur % wu);
+        let nbrs = [
+            if r > 0 { Some(cur - wu) } else { None },
+            if r + 1 < hu { Some(cur + wu) } else { None },
+            if c > 0 { Some(cur - 1) } else { None },
+            if c + 1 < wu { Some(cur + 1) } else { None },
+        ];
+        for opt in nbrs {
+            match opt {
+                Some(nb) if sbit_read(scratch, nb) == target => {
+                    let mask = 1u64 << (nb & 63);
+                    if (visited[nb >> 6] & mask) == 0 {
+                        visited[nb >> 6] |= mask;
+                        if sp < SCAP {
+                            st[sp] = nb as u16;
+                            sp += 1;
+                        }
+                    }
+                }
+                _ => perim += 1,
+            }
+        }
+    }
+    let words = total.div_ceil(64);
+    for i in 0..words {
+        scratch[i] = ((scratch[i] as u64) ^ visited[i]) as i64;
+    }
+    ((area << 32) | (perim & 0xFFFF_FFFF)) as i64
+}
+
+fn scratch_heap_push(scratch: &mut [i64; SCRATCH_LEN], base: i64, len: i64, val: i64) -> i64 {
+    if base < 0 || len < 0 {
+        return len;
+    }
+    let (b, mut i) = (base as usize, len as usize);
+    if b + i >= SCRATCH_LEN {
+        return len;
+    }
+    scratch[b + i] = val;
+    while i > 0 {
+        let p = (i - 1) >> 1;
+        if scratch[b + i] < scratch[b + p] {
+            scratch.swap(b + i, b + p);
+            i = p;
+        } else {
+            break;
+        }
+    }
+    len + 1
+}
+
+fn scratch_heap_pop(scratch: &mut [i64; SCRATCH_LEN], base: i64, len: i64) -> i64 {
+    if base < 0 || len <= 0 {
+        return 0;
+    }
+    let (b, n) = (base as usize, len as usize);
+    if b + n > SCRATCH_LEN {
+        return 0;
+    }
+    let top = scratch[b];
+    let last = n - 1;
+    scratch[b] = scratch[b + last];
+    let mut i = 0usize;
+    loop {
+        let l = i * 2 + 1;
+        if l >= last {
+            break;
+        }
+        let r = l + 1;
+        let smallest = if r < last && scratch[b + r] < scratch[b + l] {
+            r
+        } else {
+            l
+        };
+        if scratch[b + smallest] < scratch[b + i] {
+            scratch.swap(b + i, b + smallest);
+            i = smallest;
+        } else {
+            break;
+        }
+    }
+    top
+}
+
+fn scratch_dsu_find(scratch: &mut [i64; SCRATCH_LEN], base: i64, x: i64) -> i64 {
+    if base < 0 || x < 0 {
+        return -1;
+    }
+    let b = base as usize;
+    let mut cur = x as usize;
+    if b + cur >= SCRATCH_LEN {
+        return -1;
+    }
+    while scratch[b + cur] >= 0 {
+        let p = scratch[b + cur] as usize;
+        if b + p >= SCRATCH_LEN || p == cur {
+            break;
+        }
+        cur = p;
+    }
+    let root = cur as i64;
+    let mut walk = x as usize;
+    while walk != cur && b + walk < SCRATCH_LEN {
+        let next = scratch[b + walk];
+        if next < 0 {
+            break;
+        }
+        scratch[b + walk] = root;
+        walk = next as usize;
+    }
+    root
+}
+
+fn scratch_dsu_union(scratch: &mut [i64; SCRATCH_LEN], base: i64, a: i64, b_node: i64) -> i64 {
+    let ra = scratch_dsu_find(scratch, base, a);
+    let rb = scratch_dsu_find(scratch, base, b_node);
+    if ra < 0 || rb < 0 || ra == rb {
+        return 0;
+    }
+    let b = base as usize;
+    let (mut ia, mut ib) = (ra as usize, rb as usize);
+    // Negative values store component size (-size); attach smaller to larger.
+    if scratch[b + ia] > scratch[b + ib] {
+        std::mem::swap(&mut ia, &mut ib);
+    }
+    scratch[b + ia] += scratch[b + ib];
+    scratch[b + ib] = ia as i64;
+    1
+}
+
+fn parse_all_ints(
+    elems: &[i64],
+    scratch: &mut [i64; SCRATCH_LEN],
+    dst: i64,
+    start: i64,
+    len: i64,
+) -> i64 {
+    if dst < 0 || (dst as usize) >= SCRATCH_LEN {
+        return 0;
+    }
+    let Some((mut i, e)) = clamp_range(start, len, elems.len()) else {
+        return 0;
+    };
+    let mut out = dst as usize;
+    let mut cnt = 0i64;
+    while i < e && out < SCRATCH_LEN {
+        let ch = elems[i];
+        let is_digit = (b'0' as i64..=b'9' as i64).contains(&ch);
+        let is_neg =
+            ch == b'-' as i64 && i + 1 < e && (b'0' as i64..=b'9' as i64).contains(&elems[i + 1]);
+        if is_digit || is_neg {
+            let neg = is_neg;
+            if neg {
+                i += 1;
+            }
+            let mut v = 0i64;
+            while i < e && (b'0' as i64..=b'9' as i64).contains(&elems[i]) {
+                v = v.wrapping_mul(10).wrapping_add(elems[i] - b'0' as i64);
+                i += 1;
+            }
+            scratch[out] = if neg { v.wrapping_neg() } else { v };
+            out += 1;
+            cnt += 1;
+        } else {
+            i += 1;
+        }
+    }
+    cnt
+}
+
+fn find_seq(
+    elems: &[i64],
+    scratch: &[i64; SCRATCH_LEN],
+    start: i64,
+    len: i64,
+    s_off: i64,
+    s_len: i64,
+) -> i64 {
+    let Some((ps, pe)) = clamp_range(start, len, elems.len()) else {
+        return -1;
+    };
+    let Some((ss, se)) = clamp_range(s_off, s_len, SCRATCH_LEN) else {
+        return -1;
+    };
+    let pat = &scratch[ss..se];
+    let hay = &elems[ps..pe];
+    if pat.is_empty() || pat.len() > hay.len() {
+        return -1;
+    }
+    for i in 0..=(hay.len() - pat.len()) {
+        if &hay[i..i + pat.len()] == pat {
+            return (ps + i) as i64;
+        }
+    }
+    -1
+}
+
+fn pack_ascii_bits_to_scratch(
+    elems: &[i64],
+    scratch: &mut [i64; SCRATCH_LEN],
+    match_val: i64,
+) -> i64 {
+    let mut pos = 0usize;
+    let mut width = 0usize;
+    let max_bits = SCRATCH_LEN * 64;
+    for &ch in elems {
+        if ch == b'\n' as i64 && width == 0 && pos > 0 {
+            width = pos;
+        }
+        if ch > 32 && pos < max_bits {
+            sbit_write(scratch, pos, ch == match_val);
+            pos += 1;
+        }
+    }
+    if width == 0 {
+        width = pos;
+    }
+    (((pos as u64) << 16) | ((width as u64) & 0xFFFF)) as i64
 }
 
 /// Zero-allocation in-place Shell sort for the current packet chunk.
@@ -1034,5 +2209,225 @@ mod tests {
         assert_eq!(o.committed_star, Some((7, 88_077_050)));
         assert_eq!(regs[0], 77);
         assert_eq!(regs[9], 88);
+    }
+
+    #[test]
+    fn executes_v06_atomic_vector_bitfield_parse_math_scratch_and_fn() {
+        let src = r#"
+            const COMMA = ',';
+            @reg reg phase: u8 = 0
+            @reg reg bus: [u8; 8] = 0
+            @ocean ring data: [u8; 64]
+
+            fn fib(n) {
+                if n <= 1 { return n; }
+                return fib(n - 1) + fib(n - 2);
+            }
+
+            pass TEST when @reg.phase == 0 {
+                // 1. Atomic ASCII parsing: "-42,1337"
+                let v1 = parse_int(0);
+                let e1 = int_end(0);
+                let cpos = find(0, pkt.len, COMMA);
+                let v2 = parse_int(cpos + 1);
+                let e2 = int_end(cpos + 1);
+
+                // 2. Atomic math & bit-twiddling
+                let m = gcd(84, 36) + modpow(2, 10, 1000) + popcnt(0b101101)
+                      + ctz(40) + clz(1) + clamp(99, 0, 50);
+
+                // 3. Bitfields across byte boundaries (5-bit & 11-bit fields)
+                fill(16, 8, 0);
+                bset(16 * 8, 5, 29);
+                bset(16 * 8 + 5, 11, 1375);
+                let bf = bget(16 * 8, 5) * 10000 + bget(16 * 8 + 5, 11);
+
+                // 4. Bulk reg_load / reg_store (4 bytes)
+                reg_load(1, 0, 4);
+                reg_store(1, 24, 4);
+                let copied_eq = pkt[24] == '-' && pkt[25] == '4' && pkt[26] == '2' && pkt[27] == ',';
+
+                // 5. Slice copy, sort_range, bsearch, count, sum, hash
+                copy(32, 0, 4);
+                sort_range(32, 4);
+                let bs = bsearch(32, 4, '4');
+                let cnt = count(0, 8, '3');
+                let sm = sum(32, 4);
+                let h1 = hash(32, 4);
+                let h2 = hash(32, 4);
+
+                // 6. Ephemeral scratch + sfill + ssort + sbsearch + 65536-bit sbit + for/continue + recursive fn
+                sfill(0, 6, 100);
+                for i in 0..6 {
+                    if i == 2 { continue; }
+                    scratch[i] = (6 - i) * 10;
+                }
+                ssort(0, 6);
+                let sb_hit = sbsearch(0, 6, 30);
+                let sb_miss = sbsearch(0, 6, 40);
+                sbit_set(19599, 1);
+                let bit_ok = sbit_get(19599) && !sbit_get(19598);
+                let f8 = fib(8);
+
+                // Verify everything matches expected values!
+                let ok = (v1 == -42) && (e1 == 3) && (cpos == 3) && (v2 == 1337) && (e2 == 8)
+                      && (m == 12 + 24 + 4 + 3 + 63 + 50)
+                      && (bf == 291375)
+                      && copied_eq
+                      && (bs >= 32) && (cnt == 2)
+                      && (sm == 45 + 52 + 50 + 44)
+                      && (h1 == h2) && (h1 != 0)
+                      && (scratch[0] == 10) && (scratch[5] == 100)
+                      && (sb_hit == 2) && (sb_miss == -1)
+                      && bit_ok && (f8 == 21);
+                @reg.phase = 1;
+                commit_star(12, ok);
+            }
+        "#;
+        let (img, _) = compile_source(src).unwrap();
+        let mut regs = img.init_regs;
+        let mut elems = [0i64; 40];
+        for (i, &b) in b"-42,1337".iter().enumerate() {
+            elems[i] = b as i64;
+        }
+        let o = execute_chunk_typed(&img.code, &mut regs, &mut elems, 0, 1, ElemEncoding::U8);
+        assert_eq!(o.committed_star, Some((12, 1)));
+        assert_eq!(regs[0], 1);
+    }
+
+    #[test]
+    fn ephemeral_scratch_is_zeroed_between_passes() {
+        let src = r#"
+            @reg reg phase: u8 = 0
+            @ocean ring data: [i64; 8]
+
+            pass W when @reg.phase == 0 {
+                scratch[0] = 999999;
+                sbit_set(500, 1);
+                @reg.phase = 1;
+            }
+            pass R when @reg.phase == 1 {
+                @reg.phase = 2;
+                commit_star(13, scratch[0] + sbit_get(500));
+            }
+        "#;
+        let (img, _) = compile_source(src).unwrap();
+        let mut regs = img.init_regs;
+        let mut elems = [0i64; 4];
+        let _ = execute_chunk(&img.code, &mut regs, &mut elems, 0, 1);
+        let o2 = execute_chunk(&img.code, &mut regs, &mut elems, 0, 1);
+        // Ephemeral scratch MUST be wiped between passes (0 B persistent RAM invariant!)
+        assert_eq!(o2.committed_star, Some((13, 0)));
+    }
+
+    #[test]
+    fn executes_v07_aoc_coprocessor_bfs_flood_life_heap_dsu_parse_and_math() {
+        // 1. Maze BFS + Flood-Fill + Game of Life + Neighbor counts + sbit_count
+        let grid_src = r#"
+            @reg reg phase: u8 = 0
+            @ocean ring g: [u8; 64]
+
+            pass GRID when @reg.phase == 0 {
+                let hdr = pack_bits('#');
+                let w = hdr & 0xFFFF;
+                let h = (hdr >> 16) / w;
+                // Shortest path from (0,0)=0 to (4,4)=24 around '#' walls
+                let dist = sbfs(w, h, 0, 24);
+                let reach = sbfs(w, h, 0, -1);
+                let n4 = snbr4(w, h, 1, 1);
+                let n8 = snbr8(w, h, 1, 1);
+                let walls = sbit_count(0, w * h);
+
+                // Flood-fill the wall island starting at (0,1)=1
+                let ap = sflood(w, h, 1);
+                let area = ap >> 32;
+                let perim = ap & 0xFFFFFFFF;
+                let walls_after_flood = sbit_count(0, w * h);
+
+                // Game of Life blinker on 5x5: clear scratch, place horizontal blinker at row 2 cols 1..3
+                sfill(0, 8, 0);
+                sbit_set(2 * 5 + 1, 1);
+                sbit_set(2 * 5 + 2, 1);
+                sbit_set(2 * 5 + 3, 1);
+                let chg = sgrid_step(5, 5, 1 << 3, (1 << 2) | (1 << 3));
+                let life_ok = (chg == 4) && sbit_get(1 * 5 + 2) && sbit_get(2 * 5 + 2)
+                           && sbit_get(3 * 5 + 2) && !sbit_get(2 * 5 + 1)
+                           && (sbit_count(0, 25) == 3);
+
+                let ok = (w == 5) && (h == 5) && (dist == 12) && (reach == 17)
+                      && (n4 == 2) && (n8 == 5) && (walls == 8)
+                      && (area == 4) && (perim == 10) && (walls_after_flood == 4)
+                      && life_ok;
+                @reg.phase = 1;
+                commit_star(14, ok);
+            }
+        "#;
+        // 5x5 S-maze: col 1 rows 0..3 (4 walls -> area=4, perim=10), col 3 rows 1..4 (4 walls).
+        // Shortest path (0,0)->(4,4) = 16 steps; 17 open cells reachable; cell (1,1) has 2 wall neighbors.
+        let grid_src = grid_src
+            .replace("dist == 12", "dist == 16")
+            .replace("n8 == 5", "n8 == 2");
+        let maze = b".#...\n.#.#.\n.#.#.\n.#.#.\n...#.\n";
+        let (img, _) = compile_source(&grid_src).unwrap();
+        let mut regs = img.init_regs;
+        let mut elems: Vec<i64> = maze.iter().map(|&b| b as i64).collect();
+        let o = execute_chunk_typed(&img.code, &mut regs, &mut elems, 0, 1, ElemEncoding::U8);
+        assert_eq!(o.committed_star, Some((14, 1)));
+
+        // 2. Binary Min-Heap + DSU + parse_all + find_seq + CRT math + min/max_range
+        let alg_src = r#"
+            @reg reg phase: u8 = 0
+            @ocean ring txt: [u8; 64]
+
+            pass ALG when @reg.phase == 0 {
+                // parse_all on "Sensor x=2, y=-18: beacon x=94, y=34"
+                let n = parse_all(0, 0, pkt.len);
+                let parse_ok = (n == 4) && (scratch[0] == 2) && (scratch[1] == -18)
+                            && (scratch[2] == 94) && (scratch[3] == 34);
+
+                // find_seq for "beacon"
+                scratch[10] = 'b'; scratch[11] = 'e'; scratch[12] = 'a';
+                scratch[13] = 'c'; scratch[14] = 'o'; scratch[15] = 'n';
+                let pos = find_seq(0, pkt.len, 10, 6);
+
+                // Min-heap at scratch[20..]
+                let hlen = 0;
+                hlen = heap_push(20, hlen, 50);
+                hlen = heap_push(20, hlen, 10);
+                hlen = heap_push(20, hlen, 30);
+                hlen = heap_push(20, hlen, 20);
+                let p0 = heap_pop(20, hlen); hlen -= 1;
+                let p1 = heap_pop(20, hlen); hlen -= 1;
+                let p2 = heap_pop(20, hlen); hlen -= 1;
+                let p3 = heap_pop(20, hlen); hlen -= 1;
+                let heap_ok = (p0 == 10) && (p1 == 20) && (p2 == 30) && (p3 == 50);
+
+                // DSU at scratch[40..45]
+                dsu_init(40, 5);
+                let u1 = dsu_union(40, 0, 1);
+                let u2 = dsu_union(40, 1, 2);
+                let u3 = dsu_union(40, 0, 2); // already connected -> 0
+                let dsu_ok = (u1 == 1) && (u2 == 1) && (u3 == 0)
+                          && (dsu_find(40, 0) == dsu_find(40, 2))
+                          && (dsu_find(40, 0) != dsu_find(40, 4));
+
+                // Number theory & range ops
+                let math_ok = (isqrt(1000000) == 1000) && (isqrt(999999) == 999)
+                           && (lcm(12, 18) == 36)
+                           && (modinv(3, 11) == 4) && (modinv(2, 4) == -1)
+                           && (mulmod(1000000007, 1000000007, 97) == 32)
+                           && (bitrev(0b10110, 5) == 0b01101)
+                           && (min_range(0, 6) == 'S') && (max_range(0, 6) == 's');
+
+                @reg.phase = 1;
+                commit_star(15, parse_ok && (pos == 19) && heap_ok && dsu_ok && math_ok);
+            }
+        "#;
+        let line = b"Sensor x=2, y=-18: beacon x=94, y=34";
+        let (img2, _) = compile_source(alg_src).unwrap();
+        let mut regs2 = img2.init_regs;
+        let mut elems2: Vec<i64> = line.iter().map(|&b| b as i64).collect();
+        let o2 = execute_chunk_typed(&img2.code, &mut regs2, &mut elems2, 0, 1, ElemEncoding::U8);
+        assert_eq!(o2.committed_star, Some((15, 1)));
     }
 }

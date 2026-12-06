@@ -70,6 +70,7 @@ pub struct MemoryReport {
     pub reg_slots: Vec<RegSlot>,
     pub reg_map: HashMap<String, usize>,
     pub rings: Vec<RingAlloc>,
+    pub consts: HashMap<String, i64>,
 }
 
 impl MemoryReport {
@@ -82,6 +83,97 @@ impl MemoryReport {
     }
 }
 
+pub fn expr_builtin_arity(name: &str) -> Option<usize> {
+    match name {
+        "abs" | "popcnt" | "ctz" | "clz" | "parse_int" | "int_end" | "sbit_get" | "pack_bits"
+        | "isqrt" => Some(1),
+        "min" | "max" | "bget" | "sum" | "hash" | "gcd" | "lcm" | "modinv" | "bitrev"
+        | "min_range" | "max_range" | "heap_pop" | "dsu_find" | "sbit_count" => Some(2),
+        "bsearch" | "find" | "count" | "modpow" | "clamp" | "sbsearch" | "sflood" | "heap_push"
+        | "dsu_union" | "parse_all" | "mulmod" => Some(3),
+        "sbfs" | "snbr4" | "snbr8" | "sgrid_step" | "find_seq" => Some(4),
+        _ => None,
+    }
+}
+
+pub fn stmt_builtin_arity(name: &str) -> Option<usize> {
+    match name {
+        "sort_range" | "ssort" | "sbit_set" | "dsu_init" => Some(2),
+        "bset" | "reg_load" | "reg_store" | "fill" | "copy" | "sfill" => Some(3),
+        _ => None,
+    }
+}
+
+fn eval_const_expr(expr: &Expr, consts: &HashMap<String, i64>) -> Option<i64> {
+    match expr {
+        Expr::Int(v) => Some(*v),
+        Expr::Bool(b) => Some(i64::from(*b)),
+        Expr::ScratchLen => Some(1024),
+        Expr::Local(name) => consts.get(name).copied(),
+        Expr::Neg(e) => Some(eval_const_expr(e, consts)?.wrapping_neg()),
+        Expr::Not(e) => Some(i64::from(eval_const_expr(e, consts)? == 0)),
+        Expr::Call(name, args) => {
+            let vals: Option<Vec<i64>> = args.iter().map(|a| eval_const_expr(a, consts)).collect();
+            let vals = vals?;
+            match (name.as_str(), vals.as_slice()) {
+                ("abs", [a]) => Some(a.wrapping_abs()),
+                ("min", [a, b]) => Some((*a).min(*b)),
+                ("max", [a, b]) => Some((*a).max(*b)),
+                ("popcnt", [a]) => Some((*a as u64).count_ones() as i64),
+                ("ctz", [a]) => Some((*a as u64).trailing_zeros() as i64),
+                ("clz", [a]) => Some((*a as u64).leading_zeros() as i64),
+                ("clamp", [x, lo, hi]) => Some(if lo <= hi { (*x).clamp(*lo, *hi) } else { *x }),
+                _ => None,
+            }
+        }
+        Expr::Bin(op, a, b) => {
+            let x = eval_const_expr(a, consts)?;
+            let y = eval_const_expr(b, consts)?;
+            Some(match op {
+                BinOp::Add => x.wrapping_add(y),
+                BinOp::Sub => x.wrapping_sub(y),
+                BinOp::Mul => x.wrapping_mul(y),
+                BinOp::Div => {
+                    if y == 0 {
+                        0
+                    } else {
+                        x.wrapping_div(y)
+                    }
+                }
+                BinOp::Mod => {
+                    if y == 0 {
+                        0
+                    } else {
+                        x.wrapping_rem(y)
+                    }
+                }
+                BinOp::Eq => i64::from(x == y),
+                BinOp::Ne => i64::from(x != y),
+                BinOp::Lt => i64::from(x < y),
+                BinOp::Le => i64::from(x <= y),
+                BinOp::Gt => i64::from(x > y),
+                BinOp::Ge => i64::from(x >= y),
+                BinOp::And => i64::from(x != 0 && y != 0),
+                BinOp::Or => i64::from(x != 0 || y != 0),
+                BinOp::BitAnd => x & y,
+                BinOp::BitOr => x | y,
+                BinOp::BitXor => x ^ y,
+                BinOp::Shl => x.wrapping_shl((y as u32) & 63),
+                BinOp::Shr => x.wrapping_shr((y as u32) & 63),
+                BinOp::UShr => (x as u64).wrapping_shr((y as u32) & 63) as i64,
+            })
+        }
+        _ => None,
+    }
+}
+
+struct CheckCtx<'a> {
+    reg_slots: &'a [RegSlot],
+    reg_map: &'a HashMap<String, usize>,
+    consts: &'a HashMap<String, i64>,
+    fn_arities: &'a HashMap<String, usize>,
+}
+
 pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
     let mut errors = Vec::new();
     let mut reg_bytes = 0usize;
@@ -90,6 +182,33 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
     let mut reg_slots = Vec::new();
     let mut reg_map = HashMap::new();
     let mut rings = Vec::new();
+    let mut consts = HashMap::new();
+
+    for c in &program.consts {
+        if consts.contains_key(&c.name) {
+            errors.push(CheckError::new(
+                "E041",
+                c.line,
+                format!("duplicate const '{}'", c.name),
+            ));
+            continue;
+        }
+        match eval_const_expr(&c.expr, &consts) {
+            Some(v) => {
+                consts.insert(c.name.clone(), v);
+            }
+            None => {
+                errors.push(CheckError::new(
+                    "E046",
+                    c.line,
+                    format!(
+                        "const '{}' must be a compile-time constant expression",
+                        c.name
+                    ),
+                ));
+            }
+        }
+    }
 
     for decl in &program.decls {
         match &decl.kind {
@@ -221,24 +340,46 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
         }
     }
 
+    let mut fn_arities = HashMap::new();
+    for f in &program.fns {
+        if expr_builtin_arity(&f.name).is_some() || stmt_builtin_arity(&f.name).is_some() {
+            errors.push(CheckError::new(
+                "E047",
+                f.line,
+                format!("function '{}' shadows built-in", f.name),
+            ));
+            continue;
+        }
+        if fn_arities.contains_key(&f.name) {
+            errors.push(CheckError::new(
+                "E047",
+                f.line,
+                format!("duplicate function '{}'", f.name),
+            ));
+            continue;
+        }
+        fn_arities.insert(f.name.clone(), f.params.len());
+    }
+
+    let ctx = CheckCtx {
+        reg_slots: &reg_slots,
+        reg_map: &reg_map,
+        consts: &consts,
+        fn_arities: &fn_arities,
+    };
+
+    for f in &program.fns {
+        let mut locals = HashMap::new();
+        for p in &f.params {
+            locals.insert(p.clone(), ());
+        }
+        check_stmts(&f.body, &ctx, &mut locals, 0, true, &mut errors);
+    }
+
     for pass in &program.passes {
         let mut locals = HashMap::new();
-        check_expr(
-            &pass.when_expr,
-            &reg_slots,
-            &reg_map,
-            &locals,
-            pass.line,
-            &mut errors,
-        );
-        check_stmts(
-            &pass.body,
-            &reg_slots,
-            &reg_map,
-            &mut locals,
-            0,
-            &mut errors,
-        );
+        check_expr(&pass.when_expr, &ctx, &locals, pass.line, &mut errors);
+        check_stmts(&pass.body, &ctx, &mut locals, 0, false, &mut errors);
     }
 
     if errors.is_empty() {
@@ -249,6 +390,7 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
             reg_slots,
             reg_map,
             rings,
+            consts,
         })
     } else {
         Err(errors)
@@ -257,20 +399,20 @@ pub fn check(program: &Program) -> Result<MemoryReport, Vec<CheckError>> {
 
 fn check_stmts(
     stmts: &[Stmt],
-    reg_slots: &[RegSlot],
-    reg_map: &HashMap<String, usize>,
+    ctx: &CheckCtx<'_>,
     locals: &mut HashMap<String, ()>,
     loop_depth: usize,
+    in_fn: bool,
     errors: &mut Vec<CheckError>,
 ) {
     for stmt in stmts {
         match stmt {
             Stmt::Let { name, expr, line } => {
-                check_expr(expr, reg_slots, reg_map, locals, *line, errors);
+                check_expr(expr, ctx, locals, *line, errors);
                 locals.insert(name.clone(), ());
             }
             Stmt::AssignLocal { name, expr, line } => {
-                check_expr(expr, reg_slots, reg_map, locals, *line, errors);
+                check_expr(expr, ctx, locals, *line, errors);
                 if !locals.contains_key(name) {
                     errors.push(CheckError::new(
                         "E050",
@@ -282,8 +424,8 @@ fn check_stmts(
                 }
             }
             Stmt::AssignReg { field, expr, line } => {
-                check_expr(expr, reg_slots, reg_map, locals, *line, errors);
-                match reg_map.get(field) {
+                check_expr(expr, ctx, locals, *line, errors);
+                match ctx.reg_map.get(field) {
                     None => {
                         errors.push(CheckError::new(
                             "E051",
@@ -291,7 +433,7 @@ fn check_stmts(
                             format!("unknown @reg register '@reg.{field}'"),
                         ));
                     }
-                    Some(&idx) if reg_slots[idx].is_array => {
+                    Some(&idx) if ctx.reg_slots[idx].is_array => {
                         errors.push(CheckError::new(
                             "E055",
                             *line,
@@ -307,9 +449,9 @@ fn check_stmts(
                 expr,
                 line,
             } => {
-                check_expr(idx, reg_slots, reg_map, locals, *line, errors);
-                check_expr(expr, reg_slots, reg_map, locals, *line, errors);
-                match reg_map.get(field) {
+                check_expr(idx, ctx, locals, *line, errors);
+                check_expr(expr, ctx, locals, *line, errors);
+                match ctx.reg_map.get(field) {
                     None => {
                         errors.push(CheckError::new(
                             "E051",
@@ -317,7 +459,7 @@ fn check_stmts(
                             format!("unknown @reg register '@reg.{field}'"),
                         ));
                     }
-                    Some(&slot_i) if !reg_slots[slot_i].is_array => {
+                    Some(&slot_i) if !ctx.reg_slots[slot_i].is_array => {
                         errors.push(CheckError::new(
                             "E056",
                             *line,
@@ -327,29 +469,41 @@ fn check_stmts(
                     _ => {}
                 }
             }
-            Stmt::AssignPkt { idx, val, line } => {
-                check_expr(idx, reg_slots, reg_map, locals, *line, errors);
-                check_expr(val, reg_slots, reg_map, locals, *line, errors);
+            Stmt::AssignPkt { idx, val, line } | Stmt::AssignScratch { idx, val, line } => {
+                check_expr(idx, ctx, locals, *line, errors);
+                check_expr(val, ctx, locals, *line, errors);
             }
             Stmt::If {
                 cond,
                 then_body,
                 else_body,
             } => {
-                check_expr(cond, reg_slots, reg_map, locals, 0, errors);
-                check_stmts(then_body, reg_slots, reg_map, locals, loop_depth, errors);
-                check_stmts(else_body, reg_slots, reg_map, locals, loop_depth, errors);
+                check_expr(cond, ctx, locals, 0, errors);
+                check_stmts(then_body, ctx, locals, loop_depth, in_fn, errors);
+                check_stmts(else_body, ctx, locals, loop_depth, in_fn, errors);
             }
             Stmt::While { cond, body } => {
-                check_expr(cond, reg_slots, reg_map, locals, 0, errors);
-                check_stmts(body, reg_slots, reg_map, locals, loop_depth + 1, errors);
+                check_expr(cond, ctx, locals, 0, errors);
+                check_stmts(body, ctx, locals, loop_depth + 1, in_fn, errors);
+            }
+            Stmt::For {
+                var,
+                start,
+                end,
+                body,
+                line,
+            } => {
+                check_expr(start, ctx, locals, *line, errors);
+                check_expr(end, ctx, locals, *line, errors);
+                locals.insert(var.clone(), ());
+                check_stmts(body, ctx, locals, loop_depth + 1, in_fn, errors);
             }
             Stmt::Break { line } => {
                 if loop_depth == 0 {
                     errors.push(CheckError::new(
                         "E054",
                         *line,
-                        "'break' is only valid inside a 'while' loop",
+                        "'break' is only valid inside a loop",
                     ));
                 }
             }
@@ -358,18 +512,62 @@ fn check_stmts(
                     errors.push(CheckError::new(
                         "E054",
                         *line,
-                        "'continue' is only valid inside a 'while' loop",
+                        "'continue' is only valid inside a loop",
+                    ));
+                }
+            }
+            Stmt::Return { expr, line } => {
+                if !in_fn {
+                    errors.push(CheckError::new(
+                        "E057",
+                        *line,
+                        "'return' is only valid inside a 'fn' helper",
+                    ));
+                }
+                check_expr(expr, ctx, locals, *line, errors);
+            }
+            Stmt::CallStmt { name, args, line } => {
+                for arg in args {
+                    check_expr(arg, ctx, locals, *line, errors);
+                }
+                if let Some(n) = stmt_builtin_arity(name) {
+                    if args.len() != n {
+                        errors.push(CheckError::new(
+                            "E053",
+                            *line,
+                            format!(
+                                "built-in '{name}' expects {n} argument(s), found {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                } else if let Some(&n) = ctx.fn_arities.get(name) {
+                    if args.len() != n {
+                        errors.push(CheckError::new(
+                            "E053",
+                            *line,
+                            format!(
+                                "function '{name}' expects {n} argument(s), found {}",
+                                args.len()
+                            ),
+                        ));
+                    }
+                } else {
+                    errors.push(CheckError::new(
+                        "E053",
+                        *line,
+                        format!("unknown statement built-in or function '{name}'"),
                     ));
                 }
             }
             Stmt::CommitStar { day, val } => {
-                check_expr(day, reg_slots, reg_map, locals, 0, errors);
-                check_expr(val, reg_slots, reg_map, locals, 0, errors);
+                check_expr(day, ctx, locals, 0, errors);
+                check_expr(val, ctx, locals, 0, errors);
             }
             Stmt::SortChunk => {}
             Stmt::SwapPkt { a, b } => {
-                check_expr(a, reg_slots, reg_map, locals, 0, errors);
-                check_expr(b, reg_slots, reg_map, locals, 0, errors);
+                check_expr(a, ctx, locals, 0, errors);
+                check_expr(b, ctx, locals, 0, errors);
             }
         }
     }
@@ -377,8 +575,7 @@ fn check_stmts(
 
 fn check_expr(
     expr: &Expr,
-    reg_slots: &[RegSlot],
-    reg_map: &HashMap<String, usize>,
+    ctx: &CheckCtx<'_>,
     locals: &HashMap<String, ()>,
     line: usize,
     errors: &mut Vec<CheckError>,
@@ -389,9 +586,10 @@ fn check_expr(
         | Expr::PktLen
         | Expr::PktIdx
         | Expr::PktIsLast
-        | Expr::PktTotal => {}
+        | Expr::PktTotal
+        | Expr::ScratchLen => {}
         Expr::Local(name) => {
-            if !locals.contains_key(name) {
+            if !locals.contains_key(name) && !ctx.consts.contains_key(name) {
                 errors.push(CheckError::new(
                     "E052",
                     line,
@@ -401,7 +599,7 @@ fn check_expr(
                 ));
             }
         }
-        Expr::RegField(field) => match reg_map.get(field) {
+        Expr::RegField(field) => match ctx.reg_map.get(field) {
             None => {
                 errors.push(CheckError::new(
                     "E051",
@@ -409,7 +607,7 @@ fn check_expr(
                     format!("unknown @reg register '@reg.{field}'"),
                 ));
             }
-            Some(&idx) if reg_slots[idx].is_array => {
+            Some(&idx) if ctx.reg_slots[idx].is_array => {
                 errors.push(CheckError::new(
                     "E055",
                     line,
@@ -419,8 +617,8 @@ fn check_expr(
             _ => {}
         },
         Expr::RegIndex { field, idx } => {
-            check_expr(idx, reg_slots, reg_map, locals, line, errors);
-            match reg_map.get(field) {
+            check_expr(idx, ctx, locals, line, errors);
+            match ctx.reg_map.get(field) {
                 None => {
                     errors.push(CheckError::new(
                         "E051",
@@ -428,7 +626,7 @@ fn check_expr(
                         format!("unknown @reg register '@reg.{field}'"),
                     ));
                 }
-                Some(&slot_i) if !reg_slots[slot_i].is_array => {
+                Some(&slot_i) if !ctx.reg_slots[slot_i].is_array => {
                     errors.push(CheckError::new(
                         "E056",
                         line,
@@ -438,41 +636,35 @@ fn check_expr(
                 _ => {}
             }
         }
-        Expr::PktGet(e) | Expr::Neg(e) | Expr::Not(e) => {
-            check_expr(e, reg_slots, reg_map, locals, line, errors);
+        Expr::PktGet(e) | Expr::ScratchGet(e) | Expr::Neg(e) | Expr::Not(e) => {
+            check_expr(e, ctx, locals, line, errors);
         }
         Expr::Bin(_, a, b) => {
-            check_expr(a, reg_slots, reg_map, locals, line, errors);
-            check_expr(b, reg_slots, reg_map, locals, line, errors);
+            check_expr(a, ctx, locals, line, errors);
+            check_expr(b, ctx, locals, line, errors);
         }
         Expr::Call(name, args) => {
-            let expected_arity = match name.as_str() {
-                "abs" => Some(1),
-                "min" | "max" => Some(2),
-                _ => None,
-            };
+            let expected_arity =
+                expr_builtin_arity(name).or_else(|| ctx.fn_arities.get(name).copied());
             match expected_arity {
                 None => {
                     errors.push(CheckError::new(
                         "E053",
                         line,
-                        format!("unknown built-in '{name}' (valid: abs, min, max)"),
+                        format!("unknown built-in or function '{name}'"),
                     ));
                 }
                 Some(n) if args.len() != n => {
                     errors.push(CheckError::new(
                         "E053",
                         line,
-                        format!(
-                            "built-in '{name}' expects {n} argument(s), found {}",
-                            args.len()
-                        ),
+                        format!("'{name}' expects {n} argument(s), found {}", args.len()),
                     ));
                 }
                 _ => {}
             }
             for arg in args {
-                check_expr(arg, reg_slots, reg_map, locals, line, errors);
+                check_expr(arg, ctx, locals, line, errors);
             }
         }
     }

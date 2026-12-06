@@ -10,12 +10,17 @@ pub enum TokenKind {
     KwReg,
     KwRing,
     KwVar,
+    KwConst,
+    KwFn,
+    KwReturn,
     KwPass,
     KwWhen,
     KwLet,
     KwIf,
     KwElse,
     KwWhile,
+    KwFor,
+    KwIn,
     KwBreak,
     KwContinue,
     KwTrue,
@@ -29,6 +34,7 @@ pub enum TokenKind {
     Semi,
     Comma,
     Dot,
+    DotDot,
     LParen,
     RParen,
     LBrace,
@@ -51,9 +57,14 @@ pub enum TokenKind {
     PlusEq,
     MinusEq,
     StarEq,
+    SlashEq,
+    PercentEq,
     AmpEq,
     PipeEq,
     CaretEq,
+    ShlEq,
+    ShrEq,
+    UShrEq,
     AndAnd,
     OrOr,
     Amp,
@@ -93,6 +104,62 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             while i < bytes.len() && bytes[i] != b'\n' {
                 i += 1;
             }
+            continue;
+        }
+
+        // Character literals: '#', '.', '\n', '\r', '\t', '\\', '\'', '\0'
+        if c == '\'' {
+            i += 1;
+            if i >= bytes.len() {
+                return Err(CheckError::new(
+                    "E002",
+                    line,
+                    "unterminated character literal",
+                ));
+            }
+            let ch_byte: u8 = if bytes[i] == b'\\' {
+                i += 1;
+                if i >= bytes.len() {
+                    return Err(CheckError::new(
+                        "E002",
+                        line,
+                        "unterminated escape in character literal",
+                    ));
+                }
+                let esc = match bytes[i] {
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    b'0' => 0,
+                    b'\\' => b'\\',
+                    b'\'' => b'\'',
+                    other => {
+                        return Err(CheckError::new(
+                            "E002",
+                            line,
+                            format!("unknown character escape '\\{}'", other as char),
+                        ));
+                    }
+                };
+                i += 1;
+                esc
+            } else {
+                let b = bytes[i];
+                i += 1;
+                b
+            };
+            if bytes.get(i) != Some(&b'\'') {
+                return Err(CheckError::new(
+                    "E002",
+                    line,
+                    "expected closing '\'' in character literal",
+                ));
+            }
+            i += 1;
+            tokens.push(Token {
+                kind: TokenKind::Int(ch_byte as i64),
+                line,
+            });
             continue;
         }
 
@@ -178,12 +245,17 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                 "reg" => TokenKind::KwReg,
                 "ring" => TokenKind::KwRing,
                 "var" => TokenKind::KwVar,
+                "const" => TokenKind::KwConst,
+                "fn" => TokenKind::KwFn,
+                "return" => TokenKind::KwReturn,
                 "pass" => TokenKind::KwPass,
                 "when" => TokenKind::KwWhen,
                 "let" => TokenKind::KwLet,
                 "if" => TokenKind::KwIf,
                 "else" => TokenKind::KwElse,
                 "while" => TokenKind::KwWhile,
+                "for" => TokenKind::KwFor,
+                "in" => TokenKind::KwIn,
                 "break" => TokenKind::KwBreak,
                 "continue" => TokenKind::KwContinue,
                 "true" => TokenKind::KwTrue,
@@ -197,10 +269,35 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             continue;
         }
 
+        // 4-char & 3-char shift-assign / shift tokens
         if c == '>' && bytes.get(i + 1) == Some(&b'>') && bytes.get(i + 2) == Some(&b'>') {
+            if bytes.get(i + 3) == Some(&b'=') {
+                i += 4;
+                tokens.push(Token {
+                    kind: TokenKind::UShrEq,
+                    line,
+                });
+            } else {
+                i += 3;
+                tokens.push(Token {
+                    kind: TokenKind::UShr,
+                    line,
+                });
+            }
+            continue;
+        }
+        if c == '<' && bytes.get(i + 1) == Some(&b'<') && bytes.get(i + 2) == Some(&b'=') {
             i += 3;
             tokens.push(Token {
-                kind: TokenKind::UShr,
+                kind: TokenKind::ShlEq,
+                line,
+            });
+            continue;
+        }
+        if c == '>' && bytes.get(i + 1) == Some(&b'>') && bytes.get(i + 2) == Some(&b'=') {
+            i += 3;
+            tokens.push(Token {
+                kind: TokenKind::ShrEq,
                 line,
             });
             continue;
@@ -240,6 +337,10 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
                 i += 2;
                 TokenKind::Shr
             }
+            Some(('.', '.')) => {
+                i += 2;
+                TokenKind::DotDot
+            }
             Some(('+', '=')) => {
                 i += 2;
                 TokenKind::PlusEq
@@ -251,6 +352,14 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, CheckError> {
             Some(('*', '=')) => {
                 i += 2;
                 TokenKind::StarEq
+            }
+            Some(('/', '=')) => {
+                i += 2;
+                TokenKind::SlashEq
+            }
+            Some(('%', '=')) => {
+                i += 2;
+                TokenKind::PercentEq
             }
             Some(('&', '=')) => {
                 i += 2;
