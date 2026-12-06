@@ -371,8 +371,8 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                     stripe_id,
                     &stripe,
                     used_len,
-                    3,
-                    3,
+                    4,
+                    1,
                     now_ms(),
                 );
                 if chamber == 0 {
@@ -401,7 +401,7 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
                 &gb_stripe,
                 gb_len,
                 2,
-                4,
+                2,
                 now_ms(),
             );
         }
@@ -466,7 +466,7 @@ fn cmd_restore_guestbook(args: &[String], dotenv: &DotEnv) {
             &gb_stripe,
             gb_len,
             2,
-            4,
+            2,
             now_ms(),
         );
         if chamber == 0 {
@@ -474,7 +474,7 @@ fn cmd_restore_guestbook(args: &[String], dotenv: &DotEnv) {
         }
     }
     println!(
-        "restored dual-chamber 2+4 RS Ring 3 guestbook with {} entries",
+        "restored dual-chamber 2+2 RS Ring 3 guestbook with {} entries",
         gb.count
     );
 }

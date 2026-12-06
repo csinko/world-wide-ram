@@ -44,7 +44,7 @@ hot_swap_web() {
   nix shell nixpkgs#esbuild -c python3 scripts/pack-web.py "$stage"
   ./target/release/orbit abort --ring 2
   sleep 2
-  ./target/release/orbit publish-web --web-only \
+  ./target/release/orbit publish-web --web-only --single-chamber \
     --html "${stage}/index.html.br" \
     --play "${stage}/play.html.br" \
     --rfc "${stage}/RFC-0001.txt.br" \
