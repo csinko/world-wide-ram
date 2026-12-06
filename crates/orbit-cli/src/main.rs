@@ -320,15 +320,16 @@ fn cmd_publish_web(args: &[String], dotenv: &DotEnv) {
     });
     let web_only = args.iter().any(|a| a == "--web-only");
     let single_chamber = args.iter().any(|a| a == "--single-chamber");
+    let index_only = args.iter().any(|a| a == "--index-only");
     let chambers: u32 = if single_chamber { 1 } else { 2 };
 
-    let mut assets = vec![
-        (ASSET_INDEX_HTML, html_path),
-        (ASSET_RFC, rfc_path),
-        (ASSET_MAN, man_path),
-    ];
-    if std::path::Path::new(&play_path).exists() {
-        assets.push((ASSET_PLAY_HTML, play_path));
+    let mut assets = vec![(ASSET_INDEX_HTML, html_path)];
+    if !index_only {
+        assets.push((ASSET_RFC, rfc_path));
+        assets.push((ASSET_MAN, man_path));
+        if std::path::Path::new(&play_path).exists() {
+            assets.push((ASSET_PLAY_HTML, play_path));
+        }
     }
 
     let sock = UdpSocket::bind("0.0.0.0:0").expect("failed to bind publish-web UDP socket");

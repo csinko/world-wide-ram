@@ -44,20 +44,12 @@ hot_swap_web() {
   nix shell nixpkgs#esbuild -c python3 scripts/pack-web.py "$stage"
   ./target/release/orbit abort --ring 2
   sleep 2
-  ./target/release/orbit publish-web --web-only --single-chamber \
-    --html "${stage}/index.html.br" \
-    --play "${stage}/play.html.br" \
-    --rfc "${stage}/RFC-0001.txt.br" \
-    --man "${stage}/orbit.1.txt.br"
+  ./target/release/orbit publish-web --web-only --single-chamber --index-only \
+    --html "${stage}/index.html.br"
   sleep 2
   CODE=$(curl -s -o /dev/null -w "%{http_code}" "${SITE_URL}/")
   echo "==> GET ${SITE_URL}/ -> HTTP ${CODE}"
   [ "$CODE" = "200" ] || { echo "ERROR: website returned HTTP $CODE"; exit 1; }
-  if [ -f mission-control/play.html ]; then
-    PCODE=$(curl -s -o /dev/null -w "%{http_code}" "${SITE_URL}/play")
-    echo "==> GET ${SITE_URL}/play -> HTTP ${PCODE}"
-    [ "$PCODE" = "200" ] || { echo "ERROR: /play returned HTTP $PCODE"; exit 1; }
-  fi
 }
 
 push_signed_nix_cache() {

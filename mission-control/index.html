@@ -1,457 +1,133 @@
-<!DOCTYPE HTML PUBLIC "-//W3C//DTD HTML 4.01 Transitional//EN">
-<html lang="en">
-<!--
-  WORLD WIDE RAM — Mission Control Observatory
-  Hand-typed HTML. Zero frameworks. Zero local RAM.
-  Live telemetry arrives via read-only Server-Sent Events (/events).
--->
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>World Wide RAM</title>
-  <style type="text/css">
-    body {
-      background: #c0c0c0;
-      color: #000000;
-      font-family: "Times New Roman", Times, serif;
-      font-size: 16px;
-      line-height: 1.38;
-      margin: 18px auto;
-      max-width: 780px;
-      padding: 0 14px 28px;
-    }
-    a:link { color: #0000ee; }
-    a:visited { color: #551a8b; }
-    h1 { margin: 8px 0 4px; font-size: 34px; font-weight: normal; }
-    h2 { margin: 18px 0 6px; font-size: 20px; }
-    pre, code, tt { font-family: "Courier New", Courier, monospace; font-size: 13px; font-variant-numeric: tabular-nums; }
-    table.box { background: #dfdfdf; border-collapse: collapse; width: 100%; table-layout: fixed; }
-    table.box td, table.box th { border: 1px solid #666666; padding: 5px 8px; text-align: left; overflow: hidden; text-overflow: ellipsis; }
-    table.box th { background: #b0b0b0; font-family: "Courier New", Courier, monospace; font-size: 12px; }
-    .mapwrap, .crt { background: #001824; border: 2px inset #ffffff; padding: 6px; color: #b8e6e0; }
-    .mapwrap svg, .crt svg { display: block; width: 100%; height: auto; }
-    .land { fill: #123642; stroke: #3a6b73; stroke-width: 0.7; }
-    .route { fill: none; stroke: #6fb5b8; stroke-width: 1.4; }
-    .node { fill: #ffffff; stroke: #001824; stroke-width: 1.8; }
-    .pkt { fill: #ffcc33; stroke: #000000; stroke-width: 1; }
-    .wspkt { fill: #33eeff; stroke: #001824; stroke-width: 1; }
-    .gbpkt { fill: #66ff66; stroke: #001824; stroke-width: 1; }
-    .city { fill: #d8eceb; font-family: "Courier New", Courier, monospace; font-size: 13px; }
-    .crt-hdr { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; font-family: "Courier New", Courier, monospace; font-size: 12px; color: #7ed9d0; margin-bottom: 4px; }
-    .bar-bg { background: #000b10; border: 1px solid #2b646e; height: 10px; margin: 4px 0; }
-    .bar-fg { background: #66ff66; height: 100%; width: 0%; }
-    .bar-ws { background: #33eeff; height: 100%; width: 0%; }
-    .reg-grid { display: flex; flex-wrap: wrap; gap: 3px; margin-top: 4px; }
-    .reg-b { background: #000b10; border: 1px solid #2b646e; padding: 1px 4px; font-family: "Courier New", Courier, monospace; font-size: 11px; color: #66ff66; }
-    .reg-b.nz { border-color: #33eeff; color: #33eeff; font-weight: bold; }
-    .counter {
-      display: inline-block;
-      background: #000000;
-      color: #66ff66;
-      font-family: "Courier New", Courier, monospace;
-      font-weight: bold;
-      padding: 2px 6px;
-      border: 2px inset #808080;
-      letter-spacing: 2px;
-    }
-    .btn {
-      font-family: "MS Sans Serif", Arial, sans-serif;
-      font-size: 13px;
-      padding: 3px 10px;
-      background: #c0c0c0;
-      border: 2px outset #ffffff;
-      cursor: pointer;
-    }
-    .btn:active { border-style: inset; }
-    .inp {
-      font-family: "Courier New", Courier, monospace;
-      font-size: 13px;
-      padding: 2px 5px;
-      background: #ffffff;
-      color: #000000;
-      border: 2px inset #808080;
-    }
-    .logbox {
-      background: #ffffff;
-      border: 2px inset #808080;
-      padding: 8px;
-      height: 130px;
-      overflow-y: auto;
-      margin: 6px 0 0;
-    }
-  </style>
-</head>
-<body>
+<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>World Wide RAM</title><style>
+body{background:#c0c0c0;color:#000;font:15px/1.36 Times,serif;margin:14px auto;max-width:780px;padding:0 12px 24px}
+a{color:#00e}a:visited{color:#551a8b}h1{margin:6px 0 2px;font:32px Times,serif}h2{margin:16px 0 6px;font-size:19px}
+pre,tt,th,.f{font:12.5px/1.35 "Courier New",Courier,monospace;font-variant-numeric:tabular-nums}
+table{background:#dfdfdf;border-collapse:collapse;width:100%;table-layout:fixed}
+td,th{border:1px solid #666;padding:4px 7px;text-align:left;overflow:hidden;text-overflow:ellipsis}th{background:#b0b0b0;font-size:11.5px}
+.c{background:#001824;border:2px inset #fff;padding:6px;color:#b8e6e0;margin-bottom:7px}.c svg{display:block;width:100%;height:auto}
+.l{fill:#123642;stroke:#3a6b73;stroke-width:.7}.r{fill:none;stroke:#6fb5b8;stroke-width:1.4}.n{fill:#fff;stroke:#001824;stroke-width:1.8}
+.h{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:11.5px;color:#7ed9d0;margin-bottom:3px}
+.bg{background:#000b10;border:1px solid #2b646e;height:9px;margin:3px 0}.fg{background:#6f6;height:100%;width:0}.fw{background:#3ef;height:100%;width:0}
+.rg{display:flex;flex-wrap:wrap;gap:3px;margin-top:4px}.rb{background:#000b10;border:1px solid #2b646e;padding:1px 4px;font-size:11px;color:#6f6}.rb.z{border-color:#3ef;color:#3ef;font-weight:700}
+.od{display:inline-block;background:#000;color:#6f6;font-weight:700;padding:2px 6px;border:2px inset #888;letter-spacing:2px}
+button{font:12.5px sans-serif;padding:3px 9px;background:#c0c0c0;border:2px outset #fff;cursor:pointer}button:active{border-style:inset}
+input{font:12.5px monospace;padding:2px 5px;background:#fff;border:2px inset #888}
+.lb{background:#fff;border:2px inset #888;padding:7px;height:118px;overflow-y:auto;margin:6px 0 0}
+</style></head><body>
+<p><tt>WORLD WIDE RAM | <span id=m>Connecting...</span></tt></p><hr>
+<center><h1>World Wide <i>RAM</i></h1><p><i>Every byte takes the scenic route.</i></p>
+<p>[ <a href=#live>Orbit</a> | <a href=#mem>Memory</a> | <a href=#gb>Guestbook</a> | <a href=#log>Log</a> | <a href="https://github.com/csinko/world-wide-ram/blob/master/docs/RFC-0001.txt">RFC-0001</a> | <a href="https://github.com/csinko/world-wide-ram/blob/master/man/orbit.1.txt">orbit(1)</a> | <a href="https://github.com/csinko/world-wide-ram">GitHub</a> ]</p></center><hr>
+<p>This computer has <b>0 B local RAM</b> and <b>0 B disk</b>. Advent of Code state, this HTML page, and the guestbook live strictly as Reed-Solomon UDP packets bouncing around Earth in subsea fiber. Stop circulation and everything evaporates.</p>
 
-<p><tt>THE WORLD WIDE RAM PROJECT &nbsp;|&nbsp; <span id="mast">Connecting to live telemetry...</span></tt></p>
-<hr>
+<h2 id=live>1. Live Transit Monitor</h2>
+<table><tr><th>HEARTBEAT</th><th>LOCAL RAM</th><th>RTT</th><th>IN FIBER</th><th>RS HEALS</th><th>KILL -9</th></tr>
+<tr><td><b id=sa>WAITING</b></td><td><tt>0 B</tt></td><td><tt id=sr>--</tt></td><td><tt id=sd>--</tt></td><td><tt id=sh>0</tt></td><td><tt id=sk>0</tt></td></tr></table>
 
-<center>
-  <h1>World Wide <i>RAM</i></h1>
-  <p><i>Every byte takes the scenic route.</i></p>
-  <p>
-    [ <a href="#live">Live Orbit</a>
-    | <a href="#mem">Memory Directory</a>
-    | <a href="#guestbook">Guestbook</a>
-    | <a href="#log">Telemetry Log</a>
-    | <a href="/play"><b>Try .orb</b></a>
-    | <a href="/RFC-0001.txt">RFC-0001</a>
-    | <a href="/orbit.1">orbit(1)</a> ]
-  </p>
-</center>
+<div class=c style=margin-top:8px>
+<svg viewBox="0 0 900 430"><path class=l d="M548 120l11 3-11-25zM756 57l-17 11 6 21-10-27-32 8 14 25-5 33-27-9 18 26-29 22 9 22-19-6 11 30-33-54-25 37-14-33-50-23 23 20-33 24-26-43 25 46 18 2-57 112-16 1-18-97-36 0-19-19 24-60 83 12 2-14-21-7 30-5-7-14-16 1-12 26-20-23 5 19-16-16-34 19 33-50 21 7 15-13-11-14-11 23-19-6 21-25 32 13 50-9-3-11 12 15-4-14 39-10zM220 46l95 0-32 28 17 14 22-26 25 21-34 16 21 2-37 17-15 35-25-12-13 18 5 12 18-8 6 31 44-5 57 41-10 41-43 48-2 31-15-17-3-71-27-34 8-33-55-27-13-32 5 23-8-12-1-75-24-7-39 16 30-33zM384 22l48 2-61 44-10-32-21-6zM709 297l-25 5 7-32 42-26 15 16 8-17 14 38-18 29zM754 222l20 20-28-5-14-19z"/>
+<path class=r d="M260,113Q365,62 466,91"/><path class=r d="M466,91Q595,45 733,127"/><path class=r d="M733,127Q768,215 758,301"/><path class=r d="M758,301Q805,275 855,245M45,245Q145,150 260,113"/>
+<g class=n><circle cx=260 cy=113 r=4 /><circle cx=466 cy=91 r=4 /><circle cx=733 cy=127 r=4 /><circle cx=758 cy=301 r=4 /></g>
+<g class=f fill=#d8eceb><text x=268 y=130>Iowa (Home)</text><text x=474 y=88>Frankfurt</text><text x=741 y=125>Tokyo</text><text x=766 y=305>Sydney</text></g>
+<g id=wb></g><circle id=gp cx=-20 cy=-20 r=5 fill=#6f6 /><circle id=pk cx=260 cy=113 r=6 fill=#fc3 stroke=#000 /></svg></div>
 
-<hr>
+<p><button id=fb>Follow 1 byte (6s)</button> <tt id=sl>Waiting for heartbeat...</tt></p>
 
-<p>
-  This computer has <b>0 bytes of local RAM</b> and <b>0 bytes of disk storage</b>.
-  It remembers Advent of Code state, this HTML page, the <a href="/play">.orb compiler</a>,
-  <a href="/RFC-0001.txt">RFC-0001</a>, and the guestbook below exclusively by bouncing
-  Reed-Solomon UDP packets around Earth through undersea fiber-optic cables.
-  If circulation stops, everything evaporates.
-</p>
+<div class=c><div class="h f"><span>COSMIC DISTANCE (RING 0)</span><span id=ck>--</span></div><div class=bg><div class=fg id=cb></div></div><div class="h f" style=color:#b8e6e0;margin:0><span id=cl>--</span><span id=cc>--</span></div></div>
 
-<h2 id="live">1. Live Transit Monitor</h2>
+<div class=c><div class="h f"><span>RTT OSCILLOSCOPE (60 LAPS)</span><span id=os>--</span></div>
+<svg viewBox="0 0 740 72"><rect width=740 height=72 fill=#000b10 /><path stroke=#124452 stroke-dasharray=3 d="M0 18h740M0 36h740M0 54h740"/><polyline id=ol fill=none stroke=#6f6 stroke-width=1.8 /><g id=oh></g><g class=f fill=#5da6a8 font-size=10><text id=o1 x=4 y=11></text><text id=o0 x=4 y=69></text></g></svg></div>
 
-<table class="box" summary="Machine telemetry">
-  <colgroup>
-    <col style="width:15%">
-    <col style="width:14%">
-    <col style="width:15%">
-    <col style="width:18%">
-    <col style="width:18%">
-    <col style="width:20%">
-  </colgroup>
-  <tr>
-    <th>HEARTBEAT</th>
-    <th>LOCAL RAM</th>
-    <th>ROUND TRIP</th>
-    <th>IN GLASS FIBER</th>
-    <th>RS ECC HEALS</th>
-    <th>KILL -9 SURVIVED</th>
-  </tr>
-  <tr>
-    <td><b id="st-alive">WAITING</b></td>
-    <td><tt>0 bytes</tt></td>
-    <td><tt id="st-rtt">-- ms</tt></td>
-    <td><tt id="st-duty">--%</tt></td>
-    <td><tt id="st-heals">0</tt></td>
-    <td><tt id="st-kills">0</tt></td>
-  </tr>
-</table>
+<div class=c><div class="h f"><span id=wt>RING 1 WORKSPACE: IDLE</span><a href="https://github.com/csinko/world-wide-ram/blob/master/mission-control/play.html" style=color:#fc3>[ .orb IDE source ]</a></div>
+<div id=wy style=display:none><div class=bg><div class=fw id=wr></div></div><div class="h f" style=color:#b8e6e0;margin:0><span id=wm></span><span>16-BYTE @reg HEX</span></div><div class="rg f" id=wg></div></div></div>
 
-<p></p>
+<h2 id=mem>2. Memory Directory (Ring 0)</h2>
+<table><thead><tr><th style=width:13%>ADDR</th><th style=width:33%>LABEL</th><th style=width:22%>VALUE</th><th style=width:16%>LAST HOP</th><th style=width:16%>NEXT HOP</th></tr></thead><tbody id=tb></tbody></table>
 
-<div class="mapwrap">
-  <svg viewBox="0 0 900 430" role="img" aria-label="World Wide RAM route map">
-    <path class="land" d="
-      M548,120L559,123L555,116L559,113L548,105L553,103L548,98L541,104L550,115Z
-      M756,57L752,57L761,62L751,68L739,68L747,80L745,89L732,75L735,62L732,66L724,64L726,70L703,70L698,80L712,84L717,95L715,106L704,116L712,128L708,130L700,117L692,119L691,113L685,119L697,123L692,129L703,145L694,159L684,165L678,162L674,167L684,182L683,189L676,195L664,183L663,193L672,202L675,213L661,195L657,174L652,177L642,159L621,176L617,196L603,163L599,164L589,152L564,150L553,140L549,141L556,154L558,151L563,156L568,150L576,160L567,174L543,184L522,142L521,147L517,141L542,187L560,189L555,203L533,231L536,255L524,265L525,275L503,301L487,302L475,261L479,242L469,219L469,205L459,200L433,205L414,186L414,161L438,126L446,128L469,122L473,133L489,140L493,134L521,138L523,124L506,124L502,117L514,111L532,112L521,103L525,98L516,105L509,99L504,109L507,113L495,115L497,125L489,111L477,102L475,106L487,115L482,121L466,105L456,108L446,124L432,124L432,108L447,106L448,101L441,94L465,83L465,74L469,73L470,82L486,81L490,73L494,74L492,70L501,68L487,66L487,60L493,56L490,54L481,61L479,77L474,78L468,69L460,71L459,63L481,46L495,43L517,50L517,54L506,53L513,59L524,54L522,49L528,53L549,46L563,50L557,44L560,39L566,41L572,54L574,50L568,40L580,42L576,38L607,30L626,35L621,37L649,38L662,44L674,43L672,40L742,47Z
-      M220,46L290,51L300,42L304,52L315,46L314,52L283,67L283,74L299,79L300,88L303,80L311,76L314,62L322,62L328,65L329,72L336,67L338,76L347,83L313,99L326,93L325,100L334,101L311,108L312,112L304,113L297,123L297,118L295,129L282,139L282,153L277,141L257,141L247,147L244,159L249,171L258,168L259,163L267,163L260,176L272,178L273,194L285,194L296,185L296,193L299,186L309,191L317,189L324,199L336,202L345,219L374,230L364,271L350,278L341,301L331,301L334,312L325,313L327,318L321,319L325,323L320,330L324,336L319,350L309,345L304,333L307,322L304,324L302,309L301,262L288,253L274,228L277,214L284,206L282,195L276,198L263,183L227,168L227,159L214,136L219,159L211,147L210,133L203,120L212,95L216,96L210,89L210,72L192,66L180,70L186,65L147,81L170,70L161,71L163,68L159,67L177,57L166,55L178,54L177,48L199,43Z
-      M384,22L412,20L421,22L405,23L432,24L421,26L422,32L417,32L420,37L411,41L415,44L407,45L414,45L383,55L371,68L365,66L360,52L367,46L361,45L367,45L361,42L361,36L340,30L361,23Z
-      M709,297L690,304L684,302L691,270L706,265L720,251L727,253L733,244L743,246L739,253L748,260L756,243L770,281L752,310L736,313L731,302L728,304L732,298L726,303L723,296Z
-      M444,83L441,71L445,71L444,77L453,88L439,91Z
-      M733,118L735,128L717,131L719,138L714,133L730,120L728,113Z
-      M754,222L768,231L774,242L762,235L757,239L746,237L747,229L737,226L735,223L739,222L732,218L739,218L742,224L747,220Z
-    "/>
-    <!-- Leg 0: Iowa -> Frankfurt -->
-    <path class="route" d="M260,113 Q365,62 466,91"/>
-    <!-- Leg 1: Frankfurt -> Tokyo -->
-    <path class="route" d="M466,91 Q595,45 733,127"/>
-    <!-- Leg 2: Tokyo -> Sydney -->
-    <path class="route" d="M733,127 Q768,215 758,301"/>
-    <!-- Leg 3: Sydney -> Iowa (Pacific wrap) -->
-    <path class="route" d="M758,301 Q805,275 855,245 M45,245 Q145,150 260,113"/>
+<h2 id=gb>3. Ocean Guestbook (Ring 3, 16-Slot Buffer)</h2>
+<form id=gf>Name: <input id=gn maxlength=12 size=12 placeholder=name required> Msg: <input id=gm maxlength=32 size=30 placeholder="hello from earth" required> <button id=gbtn>Sign</button> <tt id=gs></tt></form>
+<pre class=lb id=gl>Waiting for Ring 3 wave...</pre>
 
-    <circle class="node" cx="260" cy="113" r="4"/>
-    <circle class="node" cx="466" cy="91" r="4"/>
-    <circle class="node" cx="733" cy="127" r="4"/>
-    <circle class="node" cx="758" cy="301" r="4"/>
+<h2 id=log>4. Telemetry Log</h2>
+<pre class=lb id=lg>Waiting for UDP tap...</pre>
 
-    <text class="city" id="lbl-0" x="268" y="130">Iowa (Home)</text>
-    <text class="city" id="lbl-1" x="474" y="88">Frankfurt</text>
-    <text class="city" id="lbl-2" x="741" y="125">Tokyo</text>
-    <text class="city" id="lbl-3" x="766" y="305">Sydney</text>
+<p><b>How it works:</b> Systematic GF(2^8) Reed-Solomon UDP shards (dual-chamber 2+4 Ring 0, 2+2 Ring 3, lean 4+1 Ring 2) orbit Iowa, Frankfurt, Tokyo, and Sydney over private fiber. Inspect <tt>X-WWRAM-*</tt> headers via <tt>curl -I</tt>.</p><hr>
+<p>Laps: <span class="od f" id=lo>0000000</span> &nbsp;Hits: <span class="od f" id=ho>0000000</span> &nbsp;|&nbsp; <tt>[ ORBIT ] [ 0 B DISK ] [ VIEWERS: <span id=sv>0</span> ]</tt></p>
 
-    <g id="ws-blips"></g>
-    <circle class="gbpkt" id="gb-pkt" cx="-20" cy="-20" r="5"/>
-    <circle class="pkt" id="pkt" cx="260" cy="113" r="6"/>
-  </svg>
-</div>
+<script>(()=>{
+const $=i=>document.getElementById(i),T=(i,v)=>$(i).textContent=v,
+R=[...document.querySelectorAll(".r")],L=R.map(r=>r.getTotalLength()),
+P=["Iowa","Frankfurt","Tokyo","Sydney","Iowa"],KM=40075,AU=149597870.7,
+MS=[[0,"Earth"],[384400,"Moon"],[225e6,"Mars"],[778.5e6,"Jupiter"],[1434e6,"Saturn"],[2871e6,"Uranus"],[4495e6,"Neptune"],[5906e6,"Pluto"],[25e9,"Voyager 1"],[9461e9,"1 LY"]],
+fk=k=>k>=1e9?(k/1e9).toFixed(2)+"B km":k>=1e6?(k/1e6).toFixed(1)+"M km":k>=1e3?(k/1e3).toFixed(0)+"k km":Math.round(k)+" km",
+pt=f=>{let p=((f%1)+1)%1,h=Math.min(p*4|0,3);return R[h].getPointAtLength(L[h]*(p*4-h))},
+mv=(e,p)=>{e.setAttribute("cx",p.x);e.setAttribute("cy",p.y)};
+let S={},sA="0x0001",sK="day:1",slw=0,hop=0,hAt=performance.now(),gAt=0,rM=-1;
+const sv=()=>sK[0]=="d"?(S.starsArr&&S.starsArr[+sK.slice(4)-1])||S.starDay1||0:S[sK]||0,
+sh=i=>{let a=$("lh"),b=$("nh");if(a)a.textContent=P[i%4];if(b)b.textContent=P[i%4+1]};
 
-<p>
-  <button type="button" class="btn" id="follow-btn">Follow one byte (slowed 6s)</button>
-  &nbsp;<tt id="status-line">Waiting for live heartbeat...</tt>
-</p>
-
-<div class="crt" style="margin-bottom:8px;">
-  <div class="crt-hdr">
-    <span>COSMIC DISTANCE TRAVELED BY RING 0</span>
-    <span id="cosmic-km">-- km (-- AU)</span>
-  </div>
-  <div class="bar-bg"><div class="bar-fg" id="cosmic-bar"></div></div>
-  <div class="crt-hdr" style="margin:2px 0 0;color:#b8e6e0;">
-    <span id="cosmic-leg">Waiting for laps...</span>
-    <span id="cosmic-chambers">CHAMBERS: --/2</span>
-  </div>
-</div>
-
-<div class="crt" style="margin-bottom:8px;">
-  <div class="crt-hdr">
-    <span>LIVE PLANETARY RTT OSCILLOSCOPE (LAST 60 LAPS)</span>
-    <span id="scope-stats">MIN -- | AVG -- | MAX -- ms | DWELL -- us</span>
-  </div>
-  <svg id="scope-svg" viewBox="0 0 740 72" role="img" aria-label="Live RTT jitter trace">
-    <rect x="0" y="0" width="740" height="72" fill="#000b10"/>
-    <line x1="0" y1="18" x2="740" y2="18" stroke="#0d3540" stroke-dasharray="3,3"/>
-    <line x1="0" y1="36" x2="740" y2="36" stroke="#154d5c" stroke-dasharray="3,3"/>
-    <line x1="0" y1="54" x2="740" y2="54" stroke="#0d3540" stroke-dasharray="3,3"/>
-    <polyline id="scope-line" fill="none" stroke="#66ff66" stroke-width="1.8" points=""/>
-    <g id="scope-heals"></g>
-    <text id="scope-hi" x="4" y="11" fill="#5da6a8" font-family="Courier New" font-size="10"></text>
-    <text id="scope-lo" x="4" y="69" fill="#5da6a8" font-family="Courier New" font-size="10"></text>
-  </svg>
-</div>
-
-<div class="crt" id="ws-panel">
-  <div class="crt-hdr">
-    <span id="ws-title">RING 1 WORKSPACE: IDLE</span>
-    <span><a href="/play" style="color:#ffcc33;">[ Launch .orb Compiler &amp; Simulator &rarr; ]</a></span>
-  </div>
-  <div id="ws-body" style="display:none;">
-    <div class="bar-bg"><div class="bar-ws" id="ws-bar"></div></div>
-    <div class="crt-hdr" style="margin:2px 0 2px;color:#b8e6e0;">
-      <span id="ws-meta">Chunk 0/0</span>
-      <span>16-BYTE @reg L1 REGISTER FILE (HEX)</span>
-    </div>
-    <div class="reg-grid" id="ws-regs"></div>
-  </div>
-</div>
-
-<h2 id="mem">2. Memory Directory (Orbiting Ring 0)</h2>
-
-<table class="box" summary="Orbiting memory cells">
-  <colgroup>
-    <col style="width:13%">
-    <col style="width:33%">
-    <col style="width:22%">
-    <col style="width:16%">
-    <col style="width:16%">
-  </colgroup>
-  <thead>
-    <tr>
-      <th>ADDRESS</th>
-      <th>LABEL</th>
-      <th>LIVE VALUE</th>
-      <th>LAST SEEN</th>
-      <th>NEXT HOP</th>
-    </tr>
-  </thead>
-  <tbody id="mem-tbody">
-    <tr>
-      <td><a href="#mem" class="cell-pick" data-day="1" data-addr="0x0001">0x0001</a></td>
-      <td>Day 1 Part 1</td>
-      <td><tt id="val-day1">0</tt></td>
-      <td id="hop-last-cell" rowspan="4"><tt id="last-hop">Iowa</tt></td>
-      <td id="hop-next-cell" rowspan="4"><tt id="next-hop">Frankfurt</tt></td>
-    </tr>
-    <tr>
-      <td><a href="#mem" class="cell-pick" data-key="stars" data-addr="0x0020">0x0020</a></td>
-      <td>Total Stars</td>
-      <td><tt id="val-stars">0</tt></td>
-    </tr>
-    <tr>
-      <td><a href="#mem" class="cell-pick" data-key="eccHeals" data-addr="0x0028">0x0028</a></td>
-      <td>Reed-Solomon Heals</td>
-      <td><tt id="val-eccHeals">0</tt></td>
-    </tr>
-    <tr>
-      <td><a href="#mem" class="cell-pick" data-key="killsSurvived" data-addr="0x0030">0x0030</a></td>
-      <td>CPU kill -9s Survived</td>
-      <td><tt id="val-killsSurvived">0</tt></td>
-    </tr>
-  </tbody>
-</table>
-
-<h2 id="guestbook">3. Ocean Guestbook (Ring 3, 16-Slot Circular Buffer)</h2>
-<p>
-  Sign the guestbook (no database, no disk). Entries circulate on Ring 3 and overwrite
-  oldest-first after 16 signatures. Strict ASCII: name up to 12 chars, message up to 32 chars.
-</p>
-<form id="gb-form">
-  Name: <input class="inp" id="gb-name" maxlength="12" size="13" placeholder="yourname" required>
-  &nbsp;Message: <input class="inp" id="gb-msg" maxlength="32" size="34" placeholder="hello from earth" required>
-  &nbsp;<button type="submit" class="btn" id="gb-btn">Sign Guestbook</button>
-  &nbsp;<tt id="gb-status"></tt>
-</form>
-<pre class="logbox" id="gb-list">Waiting for Ring 3 guestbook wave...</pre>
-
-<h2 id="log">4. Passive Telemetry Log</h2>
-<pre class="logbox" id="logbox">Waiting for passive UDP tap events...</pre>
-
-<h2 id="about">5. How It Works</h2>
-<dl>
-  <dt><b>Storage medium</b></dt>
-  <dd>Systematic GF(2^8) Reed-Solomon UDP shards: dual-chamber 2+4 (Ring 0), 2+2 (Ring 3), and lean single-chamber 4+1 (Ring 2) orbiting <tt>edsac-alu.wwram.net</tt> (Iowa), <tt>fra-ref1.wwram.net</tt> (Frankfurt), <tt>tyo-ref1.wwram.net</tt> (Tokyo), and <tt>syd-ref1.wwram.net</tt> (Sydney) over private subsea fiber (<a href="https://nic.wwram.net">nic.wwram.net</a>).</dd>
-  <dt><b>Ocean-hosted web server (Ring 2 &amp; Ring 3)</b></dt>
-  <dd>Your browser waited for this gzipped HTML (and even the <a href="/play">.orb compiler</a>) to finish crossing the ocean (inspect <tt>X-WWRAM-*</tt> headers via <tt>curl -I</tt>). No local file copy exists.</dd>
-  <dt><b>Stateless CPU</b></dt>
-  <dd>The local ALU executes compiled <tt>.orb</tt> bytecode strictly on stack memory and survives <tt>kill -9</tt> at any instant.</dd>
-  <dt><b>Zero-SSH upgrades</b></dt>
-  <dd>Route changes (<tt>hibernate</tt>/<tt>wake</tt>/<tt>reroute</tt>) and declarative NixOS Golden Wave OTA updates travel in-band as HMAC-SHA256 signed packets (see <a href="/RFC-0001.txt">RFC-0001</a> and <a href="/orbit.1">orbit(1)</a>).</dd>
-</dl>
-
-<hr>
-<p>
-  Trips around the world: <span class="counter" id="lap-odometer">0000000</span>
-  &nbsp;&nbsp;
-  Ocean page hits: <span class="counter" id="hit-odometer">0000000</span>
-  &nbsp;&nbsp;|&nbsp;&nbsp;
-  <tt>[ POWERED BY ORBIT ] [ 0 B LOCAL DISK ] [ VIEWERS: <span id="st-viewers">0</span> ]</tt>
-</p>
-
-<script>
-(()=>{
-  const $=i=>document.getElementById(i),
-  routes=document.querySelectorAll(".route"),
-  lens=[...routes].map(r=>r.getTotalLength()),
-  pkt=$("pkt"),gbPkt=$("gb-pkt"),wsBlips=$("ws-blips"),btn=$("follow-btn"),stLine=$("status-line"),
-  places=["Iowa","Frankfurt","Tokyo","Sydney","Iowa"],
-  LAP_KM=40075,AU_KM=149597870.7,
-  MS=[[0,"Earth"],[384400,"Moon"],[225e6,"Mars"],[778.5e6,"Jupiter"],[1434e6,"Saturn"],[2871e6,"Uranus"],[4495e6,"Neptune"],[5906e6,"Pluto"],[25e9,"Voyager 1"],[9461e9,"1 Light-Year"]];
-
-  let state={alive:0,lap:0,rttMs:0,dwellUs:0,starDay1:0,stars:0,starMask:0,starsArr:[],eccHeals:0,killsSurvived:0,rttHistory:[],workspace:{active:0}},
-  selAddr="0x0001",selKey="day:1",slow=0,liveHop=0,liveAt=performance.now(),gbAt=0,rMask=-1;
-
-  const fmtKm=k=>k>=1e9?(k/1e9).toFixed(2)+"B km":k>=1e6?(k/1e6).toFixed(1)+"M km":k>=1e3?(k/1e3).toFixed(0)+"k km":Math.round(k)+" km",
-  ptOn=f=>{let p=((f%1)+1)%1,h=Math.min(p*4|0,3);return routes[h].getPointAtLength(lens[h]*(p*4-h))},
-  mv=(e,p)=>{e.setAttribute("cx",p.x);e.setAttribute("cy",p.y)},
-  setHop=i=>{let lh=$("last-hop"),nh=$("next-hop");if(lh)lh.textContent=places[i%4];if(nh)nh.textContent=places[i%4+1]},
-  selVal=()=>{if(selKey.startsWith("day:")){let d=+selKey.slice(4)-1;return(state.starsArr&&state.starsArr[d])||(d==0?state.starDay1:0)||0}return state[selKey]||0};
-
-  function renderCosmic(st){
-    let km=(st.lap||0)*LAP_KM,prev=MS[0],next=MS[MS.length-1];
-    $("cosmic-km").textContent=`${fmtKm(km)} (${(km/AU_KM).toFixed(2)} AU)`;
-    $("cosmic-chambers").textContent=`CHAMBERS: ${st.ring0ChambersAlive||0}/2 (2+4 RS)`;
-    for(let i=1;i<MS.length;i++){if(km<MS[i][0]){prev=MS[i-1];next=MS[i];break}prev=MS[i]}
-    let pct=next[0]>prev[0]?Math.min(100,Math.max(0,(km-prev[0])/(next[0]-prev[0])*100)):100;
-    $("cosmic-bar").style.width=pct.toFixed(1)+"%";
-    $("cosmic-leg").textContent=`Past ${prev[1]} -> ${next[1]} (${pct.toFixed(1)}%, ${fmtKm(Math.max(0,next[0]-km))} to go)`;
-  }
-
-  function renderScope(st){
-    let h=st.rttHistory||[];if(!h.length)return;
-    let mn=1e9,mx=0,sm=0;
+function ren(d){
+  S=d;let md=!d.alive?"FLATLINE":d.orbitMode=="hibernating"?"HIBERNATING":"ALIVE";
+  T("m",`${md} | ${d.viewers||0} viewers`);T("sa",md);T("sr",(d.rttMs||"--")+" ms");
+  T("sd",Number(d.photonDutyPct||0).toFixed(2)+"%");T("sh",d.eccHeals||0);T("sk",d.killsSurvived||0);T("sv",d.viewers||0);
+  let km=(d.lap||0)*KM,p=MS[0],nx=MS[MS.length-1];
+  T("ck",`${fk(km)} (${(km/AU).toFixed(2)} AU)`);T("cc",`CHAMBERS: ${d.ring0ChambersAlive||0}/2 (2+4 RS)`);
+  for(let i=1;i<MS.length;i++){if(km<MS[i][0]){p=MS[i-1];nx=MS[i];break}p=MS[i]}
+  let pc=nx[0]>p[0]?Math.min(100,Math.max(0,(km-p[0])/(nx[0]-p[0])*100)):100;
+  $("cb").style.width=pc.toFixed(1)+"%";T("cl",`Past ${p[1]} -> ${nx[1]} (${pc.toFixed(1)}%, ${fk(Math.max(0,nx[0]-km))} left)`);
+  let h=d.rttHistory||[];
+  if(h.length){
+    let mn=1e9,mx=0,sm=0,pts=[],hh="",n=Math.max(1,h.length-1);
     for(let[r]of h){if(r<mn)mn=r;if(r>mx)mx=r;sm+=r}
-    let pad=Math.max(4,Math.round((mx-mn)*.25)),lo=Math.max(0,mn-pad),hi=mx+pad,sp=Math.max(1,hi-lo),pts=[],hh="",n=Math.max(1,h.length-1);
-    h.forEach(([r,,hl],j)=>{
-      let x=h.length==1?370:j/n*736+2,y=66-(r-lo)/sp*58;
-      pts.push(x.toFixed(1)+","+y.toFixed(1));
-      if(hl>0)hh+=`<circle cx=${x.toFixed(1)} cy=${y.toFixed(1)} r=3.2 fill=#fc3 />`;
-    });
-    $("scope-line").setAttribute("points",pts.join(" "));
-    $("scope-heals").innerHTML=hh;$("scope-hi").textContent=hi+" ms";$("scope-lo").textContent=lo+" ms";
-    $("scope-stats").textContent=`MIN ${mn} | AVG ${(sm/h.length).toFixed(1)} | MAX ${mx} ms | JITTER ${mx-mn} ms | DWELL ${st.dwellUs||0} us`;
+    let pd=Math.max(4,Math.round((mx-mn)*.25)),lo=Math.max(0,mn-pd),hi=mx+pd,sp=Math.max(1,hi-lo);
+    h.forEach(([r,,hl],j)=>{let x=h.length==1?370:j/n*736+2,y=66-(r-lo)/sp*58;pts.push(x.toFixed(1)+","+y.toFixed(1));if(hl>0)hh+=`<circle cx=${x.toFixed(1)} cy=${y.toFixed(1)} r=3 fill=#fc3 />`});
+    $("ol").setAttribute("points",pts.join(" "));$("oh").innerHTML=hh;T("o1",hi+"ms");T("o0",lo+"ms");
+    T("os",`MIN ${mn} AVG ${(sm/h.length).toFixed(1)} MAX ${mx} ms | DWELL ${d.dwellUs||0} us`);
   }
-
-  function renderWs(st){
-    let ws=st.workspace||{};
-    if(!ws.active){$("ws-title").textContent="RING 1 WORKSPACE: IDLE (ready for AoC injection)";$("ws-body").style.display="none";wsBlips.innerHTML="";return}
-    $("ws-body").style.display="block";
-    let tc=Math.max(1,ws.totalChunks||1),hex=(ws.regHex||"").padEnd(32,"0").toUpperCase(),rh="";
-    $("ws-title").textContent=`RING ${ws.ringId||1} SOLVING LIVE: LAP #${ws.lap||0} | ${ws.steps||0} STEPS`;
-    $("ws-bar").style.width=Math.min(100,((ws.chunk||0)+1)/tc*100).toFixed(1)+"%";
-    $("ws-meta").textContent=`Chunk ${(ws.chunk||0)+1} / ${tc} orbiting Earth`;
-    for(let b=0;b<16;b++){let s=hex.slice(b*2,b*2+2);rh+=`<span class="reg-b${s!="00"?" nz":""}">${b.toString(16).toUpperCase()}:${s}</span>`}
-    $("ws-regs").innerHTML=rh;
+  let ws=d.workspace||{};
+  if(!ws.active){T("wt","RING 1 WORKSPACE: IDLE");$("wy").style.display="none";$("wb").innerHTML=""}
+  else{
+    $("wy").style.display="block";let tc=Math.max(1,ws.totalChunks||1),hx=(ws.regHex||"").padEnd(32,"0").toUpperCase(),rh="";
+    T("wt",`RING ${ws.ringId||1} LIVE: LAP #${ws.lap||0} | ${ws.steps||0} STEPS`);
+    $("wr").style.width=Math.min(100,((ws.chunk||0)+1)/tc*100).toFixed(1)+"%";T("wm",`Chunk ${(ws.chunk||0)+1}/${tc}`);
+    for(let b=0;b<16;b++){let x=hx.slice(b*2,b*2+2);rh+=`<span class="rb${x!="00"?" z":""}">${b.toString(16).toUpperCase()}:${x}</span>`}
+    $("wg").innerHTML=rh;
   }
-
-  function renderDir(st){
-    let mask=(st.starMask||0)|1;
-    if(mask===rMask){
-      for(let d=1;d<=25;d++)if(mask&(1<<(d-1))){let e=$("val-day"+d);if(e)e.textContent=(st.starsArr&&st.starsArr[d-1])||(d==1?st.starDay1:0)||0}
-      $("val-stars").textContent=st.stars||0;$("val-eccHeals").textContent=st.eccHeals||0;$("val-killsSurvived").textContent=st.killsSurvived||0;
-      return;
-    }
-    rMask=mask;
-    let rows=[];
-    for(let d=1;d<=25;d++)if(mask&(1<<(d-1)))rows.push([
-      "0x"+d.toString(16).toUpperCase().padStart(4,"0"),"day:"+d,
-      d<=24?`Day ${Math.ceil(d/2)} Part ${d%2?1:2}`:"Bonus Star",
-      "val-day"+d,(st.starsArr&&st.starsArr[d-1])||(d==1?st.starDay1:0)||0
-    ]);
-    rows.push(["0x0020","stars","Total Stars","val-stars",st.stars||0],["0x0028","eccHeals","Reed-Solomon Heals","val-eccHeals",st.eccHeals||0],["0x0030","killsSurvived","CPU kill -9s Survived","val-killsSurvived",st.killsSurvived||0]);
-    let cl=$("last-hop")?$("last-hop").textContent:"Iowa",cn=$("next-hop")?$("next-hop").textContent:"Frankfurt";
-    $("mem-tbody").innerHTML=rows.map(([a,k,l,id,v],r)=>`<tr><td><a href=#mem class=cell-pick data-key="${k}" data-addr="${a}">${a}</a></td><td>${l}</td><td><tt id=${id}>${v}</tt></td>${r?"":`<td rowspan=${rows.length}><tt id=last-hop>${cl}</tt></td><td rowspan=${rows.length}><tt id=next-hop>${cn}</tt></td>`}</tr>`).join("");
+  let mk=(d.starMask||0)|1;
+  if(mk!==rM){
+    rM=mk;let rows=[];
+    for(let i=1;i<=25;i++)if(mk&(1<<(i-1)))rows.push(["0x"+i.toString(16).toUpperCase().padStart(4,"0"),"day:"+i,i<=24?`Day ${Math.ceil(i/2)} Part ${i%2?1:2}`:"Bonus","v"+i,(d.starsArr&&d.starsArr[i-1])||0]);
+    rows.push(["0x0020","stars","Total Stars","vs",d.stars||0],["0x0028","eccHeals","RS Heals","ve",d.eccHeals||0],["0x0030","killsSurvived","kill -9 Survived","vk",d.killsSurvived||0]);
+    $("tb").innerHTML=rows.map(([a,k,l,id,v],i)=>`<tr><td><a href=#mem data-k="${k}" data-a="${a}">${a}</a></td><td>${l}</td><td><tt id=${id}>${v}</tt></td>${i?"":`<td rowspan=${rows.length}><tt id=lh>Iowa</tt></td><td rowspan=${rows.length}><tt id=nh>Frankfurt</tt></td>`}</tr>`).join("");
+  }else{
+    for(let i=1;i<=25;i++)if(mk&(1<<(i-1))){let e=$("v"+i);if(e)e.textContent=(d.starsArr&&d.starsArr[i-1])||0}
+    T("vs",d.stars||0);T("ve",d.eccHeals||0);T("vk",d.killsSurvived||0);
   }
+  T("lo",String(d.lap||0).padStart(7,"0"));T("ho",String(d.visitorHits||0).padStart(7,"0"));
+  if(d.guestbookEntries&&d.guestbookEntries.length)T("gl",d.guestbookEntries.map(e=>`[lap #${e.lapSigned} | ${fk(Math.max(0,(d.lap||0)-(e.lapSigned||0))*KM)}] ${e.name}: ${e.msg}`).join("\n"));
+  if(d.recentLogs&&d.recentLogs.length)T("lg",d.recentLogs.slice(0,15).map(l=>`[${new Date(l.ts).toLocaleTimeString()}] ${l.text}`).join("\n"));
+  if(!slw)T("sl",d.alive?`Inspecting ${sA} = ${sv()} (lap #${d.lap}, ${d.rttMs} ms)`:"Waiting for heartbeat...");
+}
 
-  function renderState(st){
-    state=st;
-    let mode=!st.alive?"FLATLINE / WAITING":st.orbitMode=="hibernating"?"HIBERNATING (CLOUD)":"ALIVE";
-    $("mast").textContent=`${mode} | ${st.viewers||0} viewers`;
-    $("st-alive").textContent=mode;
-    $("st-rtt").textContent=st.rttMs?st.rttMs+" ms":"-- ms";
-    $("st-duty").textContent=Number(st.photonDutyPct||0).toFixed(2)+"%";
-    $("st-heals").textContent=st.eccHeals||0;$("st-kills").textContent=st.killsSurvived||0;$("st-viewers").textContent=st.viewers||0;
-    renderCosmic(st);renderScope(st);renderWs(st);renderDir(st);
-    $("lap-odometer").textContent=String(st.lap||0).padStart(7,"0");
-    $("hit-odometer").textContent=String(st.visitorHits||0).padStart(7,"0");
-    if(st.guestbookEntries&&st.guestbookEntries.length)$("gb-list").textContent=st.guestbookEntries.map(e=>`[lap #${e.lapSigned} | ${fmtKm(Math.max(0,(st.lap||0)-(e.lapSigned||0))*LAP_KM)}] ${e.name}: ${e.msg}`).join("\n");
-    ["Iowa (Home)","Frankfurt","Tokyo","Sydney"].forEach((nm,n)=>{let v=(st.nodeVersions&&st.nodeVersions[n])||1;$("lbl-"+n).textContent=v>1?nm+" v"+v:nm});
-    if(st.recentLogs&&st.recentLogs.length)$("logbox").textContent=st.recentLogs.slice(0,15).map(l=>`[${new Date(l.ts).toLocaleTimeString()}] ${l.text}`).join("\n");
-    if(!slow)stLine.textContent=st.alive?`Inspecting ${selAddr} = ${selVal()} (lap #${st.lap}, ${st.rttMs} ms RTT)`:"Waiting for live planetary heartbeat...";
-  }
-
-  $("mem-tbody").onclick=e=>{
-    let t=e.target;if(!t||!t.classList||!t.classList.contains("cell-pick"))return;
-    e.preventDefault();if(slow)return;
-    selAddr=t.dataset.addr;selKey=t.dataset.key;
-    stLine.textContent=`Selected ${selAddr} = ${selVal()}. Press Follow to trace one lap.`;
-  };
-
-  btn.onclick=()=>{
-    if(slow)return;slow=1;btn.disabled=1;
-    stLine.textContent=`CPU stalled waiting for ${selAddr} to circle Earth...`;
-    let s=performance.now();
-    (function go(now){
-      let p=Math.min((now-s)/6000,1),h=Math.min(p*4|0,3),hp=p==1?1:p*4-h;
-      setHop(h);mv(pkt,routes[h].getPointAtLength(lens[h]*hp));
-      if(p<1)requestAnimationFrame(go);
-      else{slow=0;btn.disabled=0;setHop(0);stLine.textContent=`Read complete: ${selAddr} -> ${selVal()} (real RTT: ${state.rttMs||"--"} ms)`}
-    })(s);
-  };
-
-  (function loop(now){
-    if(!slow&&state.alive){let lm=Math.max(80,(state.rttMs||320)/4);mv(pkt,routes[liveHop].getPointAtLength(lens[liveHop]*Math.min((now-liveAt)/lm,1)))}
-    if(gbAt){let gp=(now-gbAt)/Math.max(330,state.rttMs||330);if(gp>=1){gbAt=0;mv(gbPkt,{x:-20,y:-20})}else mv(gbPkt,ptOn(gp))}
-    if(state.workspace&&state.workspace.active){
-      let tc=Math.min(16,Math.max(1,state.workspace.totalChunks||1)),b=(now%Math.max(250,state.rttMs||330))/Math.max(250,state.rttMs||330),h="";
-      for(let c=0;c<tc;c++){let p=ptOn(b+c/tc);h+=`<circle class=wspkt cx=${p.x.toFixed(1)} cy=${p.y.toFixed(1)} r=4 />`}
-      wsBlips.innerHTML=h;
-    }
-    requestAnimationFrame(loop);
-  })(performance.now());
-
-  $("gb-form").onsubmit=e=>{
-    e.preventDefault();let n=$("gb-name"),m=$("gb-msg"),st=$("gb-status"),b=$("gb-btn");
-    b.disabled=1;gbAt=performance.now();st.textContent="launching signature around Earth on Ring 3...";
-    fetch("/guestbook",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:n.value,msg:m.value})}).then(r=>{
-      b.disabled=0;
-      if(r.ok){st.textContent=`orbiting on Ring 3 (wait ${r.headers.get("X-WWRAM-Wait-Ms")||"?"} ms, 40,075 km/lap)`;m.value=""}
-      else st.textContent=`rejected (${r.status})`;
-    }).catch(()=>{b.disabled=0;st.textContent="error"});
-  };
-
-  if(window.EventSource){
-    let es=new EventSource("/events");
-    es.addEventListener("snapshot",e=>renderState(JSON.parse(e.data)));
-    es.addEventListener("batch",e=>{
-      for(let m of JSON.parse(e.data)){
-        if(m.t=="hb"){liveHop=0;liveAt=performance.now();if(!slow)setHop(0)}
-        else if(m.t=="hop"||m.t=="ota"){liveHop=(m.f||0)%4;liveAt=performance.now();if(!slow)setHop(liveHop)}
-      }
-    });
-  }
-})();
-</script>
-</body>
-</html>
+$("tb").onclick=e=>{let t=e.target;if(t.tagName!="A"||slw)return;e.preventDefault();sA=t.dataset.a;sK=t.dataset.k;T("sl",`Selected ${sA} = ${sv()}. Press Follow.`)};
+$("fb").onclick=()=>{
+  if(slw)return;slw=1;$("fb").disabled=1;T("sl",`CPU stalled waiting for ${sA}...`);let t0=performance.now();
+  (function go(n){let p=Math.min((n-t0)/6e3,1),h=Math.min(p*4|0,3);sh(h);mv($("pk"),R[h].getPointAtLength(L[h]*(p==1?1:p*4-h)));
+    if(p<1)requestAnimationFrame(go);else{slw=0;$("fb").disabled=0;sh(0);T("sl",`Read ${sA} -> ${sv()} (real ${S.rttMs||"--"} ms)`)}})(t0);
+};
+(function lp(n){
+  if(!slw&&S.alive){let lm=Math.max(80,(S.rttMs||320)/4);mv($("pk"),R[hop].getPointAtLength(L[hop]*Math.min((n-hAt)/lm,1)))}
+  if(gAt){let g=(n-gAt)/Math.max(330,S.rttMs||330);if(g>=1){gAt=0;mv($("gp"),{x:-20,y:-20})}else mv($("gp"),pt(g))}
+  if(S.workspace&&S.workspace.active){let tc=Math.min(16,Math.max(1,S.workspace.totalChunks||1)),b=(n%Math.max(250,S.rttMs||330))/Math.max(250,S.rttMs||330),h="";
+    for(let c=0;c<tc;c++){let p=pt(b+c/tc);h+=`<circle cx=${p.x.toFixed(1)} cy=${p.y.toFixed(1)} r=4 fill=#3ef />`}$("wb").innerHTML=h}
+  requestAnimationFrame(lp);
+})(performance.now());
+$("gf").onsubmit=async e=>{
+  e.preventDefault();$("gbtn").disabled=1;T("gs","injecting...");
+  try{let r=await fetch("/guestbook",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:$("gn").value,msg:$("gm").value})}),j=await r.json();
+    if(r.ok){T("gs",`orbiting Ring 3 (${r.headers.get("X-WWRAM-Wait-Ms")||"?"} ms)`);$("gm").value="";gAt=performance.now()}else T("gs",j.error||"err")}
+  catch{T("gs","net err")}$("gbtn").disabled=0;
+};
+fetch("/api/state").then(r=>r.json()).then(ren).catch(()=>{});
+if(window.EventSource){let es=new EventSource("/events");es.addEventListener("snapshot",e=>{try{ren(JSON.parse(e.data))}catch{}});
+  es.addEventListener("pulses",e=>{try{let l=JSON.parse(e.data);if(l.length){hop=l[l.length-1].hop||0;hAt=performance.now();if(!slw)sh(hop)}}catch{}})}
+})();</script></body></html>
