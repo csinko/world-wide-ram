@@ -1,133 +1,30 @@
-<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>World Wide RAM</title><style>
-body{background:#c0c0c0;color:#000;font:15px/1.36 Times,serif;margin:14px auto;max-width:780px;padding:0 12px 24px}
-a{color:#00e}a:visited{color:#551a8b}h1{margin:6px 0 2px;font:32px Times,serif}h2{margin:16px 0 6px;font-size:19px}
-pre,tt,th,.f{font:12.5px/1.35 "Courier New",Courier,monospace;font-variant-numeric:tabular-nums}
-table{background:#dfdfdf;border-collapse:collapse;width:100%;table-layout:fixed}
-td,th{border:1px solid #666;padding:4px 7px;text-align:left;overflow:hidden;text-overflow:ellipsis}th{background:#b0b0b0;font-size:11.5px}
-.c{background:#001824;border:2px inset #fff;padding:6px;color:#b8e6e0;margin-bottom:7px}.c svg{display:block;width:100%;height:auto}
-.l{fill:#123642;stroke:#3a6b73;stroke-width:.7}.r{fill:none;stroke:#6fb5b8;stroke-width:1.4}.n{fill:#fff;stroke:#001824;stroke-width:1.8}
-.h{display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;font-size:11.5px;color:#7ed9d0;margin-bottom:3px}
-.bg{background:#000b10;border:1px solid #2b646e;height:9px;margin:3px 0}.fg{background:#6f6;height:100%;width:0}.fw{background:#3ef;height:100%;width:0}
-.rg{display:flex;flex-wrap:wrap;gap:3px;margin-top:4px}.rb{background:#000b10;border:1px solid #2b646e;padding:1px 4px;font-size:11px;color:#6f6}.rb.z{border-color:#3ef;color:#3ef;font-weight:700}
-.od{display:inline-block;background:#000;color:#6f6;font-weight:700;padding:2px 6px;border:2px inset #888;letter-spacing:2px}
-button{font:12.5px sans-serif;padding:3px 9px;background:#c0c0c0;border:2px outset #fff;cursor:pointer}button:active{border-style:inset}
-input{font:12.5px monospace;padding:2px 5px;background:#fff;border:2px inset #888}
-.lb{background:#fff;border:2px inset #888;padding:7px;height:118px;overflow-y:auto;margin:6px 0 0}
-</style></head><body>
-<p><tt>WORLD WIDE RAM | <span id=m>Connecting...</span></tt></p><hr>
-<center><h1>World Wide <i>RAM</i></h1><p><i>Every byte takes the scenic route.</i></p>
-<p>[ <a href=#live>Orbit</a> | <a href=#mem>Memory</a> | <a href=#gb>Guestbook</a> | <a href=#log>Log</a> | <a href="https://github.com/csinko/world-wide-ram/blob/master/docs/RFC-0001.txt">RFC-0001</a> | <a href="https://github.com/csinko/world-wide-ram/blob/master/man/orbit.1.txt">orbit(1)</a> | <a href="https://github.com/csinko/world-wide-ram">GitHub</a> ]</p></center><hr>
-<p>This computer has <b>0 B local RAM</b> and <b>0 B disk</b>. Advent of Code state, this HTML page, and the guestbook live strictly as Reed-Solomon UDP packets bouncing around Earth in subsea fiber. Stop circulation and everything evaporates.</p>
-
-<h2 id=live>1. Live Transit Monitor</h2>
-<table><tr><th>HEARTBEAT</th><th>LOCAL RAM</th><th>RTT</th><th>IN FIBER</th><th>RS HEALS</th><th>KILL -9</th></tr>
-<tr><td><b id=sa>WAITING</b></td><td><tt>0 B</tt></td><td><tt id=sr>--</tt></td><td><tt id=sd>--</tt></td><td><tt id=sh>0</tt></td><td><tt id=sk>0</tt></td></tr></table>
-
-<div class=c style=margin-top:8px>
-<svg viewBox="0 0 900 430"><path class=l d="M548 120l11 3-11-25zM756 57l-17 11 6 21-10-27-32 8 14 25-5 33-27-9 18 26-29 22 9 22-19-6 11 30-33-54-25 37-14-33-50-23 23 20-33 24-26-43 25 46 18 2-57 112-16 1-18-97-36 0-19-19 24-60 83 12 2-14-21-7 30-5-7-14-16 1-12 26-20-23 5 19-16-16-34 19 33-50 21 7 15-13-11-14-11 23-19-6 21-25 32 13 50-9-3-11 12 15-4-14 39-10zM220 46l95 0-32 28 17 14 22-26 25 21-34 16 21 2-37 17-15 35-25-12-13 18 5 12 18-8 6 31 44-5 57 41-10 41-43 48-2 31-15-17-3-71-27-34 8-33-55-27-13-32 5 23-8-12-1-75-24-7-39 16 30-33zM384 22l48 2-61 44-10-32-21-6zM709 297l-25 5 7-32 42-26 15 16 8-17 14 38-18 29zM754 222l20 20-28-5-14-19z"/>
-<path class=r d="M260,113Q365,62 466,91"/><path class=r d="M466,91Q595,45 733,127"/><path class=r d="M733,127Q768,215 758,301"/><path class=r d="M758,301Q805,275 855,245M45,245Q145,150 260,113"/>
-<g class=n><circle cx=260 cy=113 r=4 /><circle cx=466 cy=91 r=4 /><circle cx=733 cy=127 r=4 /><circle cx=758 cy=301 r=4 /></g>
-<g class=f fill=#d8eceb><text x=268 y=130>Iowa (Home)</text><text x=474 y=88>Frankfurt</text><text x=741 y=125>Tokyo</text><text x=766 y=305>Sydney</text></g>
-<g id=wb></g><circle id=gp cx=-20 cy=-20 r=5 fill=#6f6 /><circle id=pk cx=260 cy=113 r=6 fill=#fc3 stroke=#000 /></svg></div>
-
-<p><button id=fb>Follow 1 byte (6s)</button> <tt id=sl>Waiting for heartbeat...</tt></p>
-
-<div class=c><div class="h f"><span>COSMIC DISTANCE (RING 0)</span><span id=ck>--</span></div><div class=bg><div class=fg id=cb></div></div><div class="h f" style=color:#b8e6e0;margin:0><span id=cl>--</span><span id=cc>--</span></div></div>
-
-<div class=c><div class="h f"><span>RTT OSCILLOSCOPE (60 LAPS)</span><span id=os>--</span></div>
-<svg viewBox="0 0 740 72"><rect width=740 height=72 fill=#000b10 /><path stroke=#124452 stroke-dasharray=3 d="M0 18h740M0 36h740M0 54h740"/><polyline id=ol fill=none stroke=#6f6 stroke-width=1.8 /><g id=oh></g><g class=f fill=#5da6a8 font-size=10><text id=o1 x=4 y=11></text><text id=o0 x=4 y=69></text></g></svg></div>
-
-<div class=c><div class="h f"><span id=wt>RING 1 WORKSPACE: IDLE</span><a href="https://github.com/csinko/world-wide-ram/blob/master/mission-control/play.html" style=color:#fc3>[ .orb IDE source ]</a></div>
-<div id=wy style=display:none><div class=bg><div class=fw id=wr></div></div><div class="h f" style=color:#b8e6e0;margin:0><span id=wm></span><span>16-BYTE @reg HEX</span></div><div class="rg f" id=wg></div></div></div>
-
-<h2 id=mem>2. Memory Directory (Ring 0)</h2>
-<table><thead><tr><th style=width:13%>ADDR</th><th style=width:33%>LABEL</th><th style=width:22%>VALUE</th><th style=width:16%>LAST HOP</th><th style=width:16%>NEXT HOP</th></tr></thead><tbody id=tb></tbody></table>
-
-<h2 id=gb>3. Ocean Guestbook (Ring 3, 16-Slot Buffer)</h2>
-<form id=gf>Name: <input id=gn maxlength=12 size=12 placeholder=name required> Msg: <input id=gm maxlength=32 size=30 placeholder="hello from earth" required> <button id=gbtn>Sign</button> <tt id=gs></tt></form>
-<pre class=lb id=gl>Waiting for Ring 3 wave...</pre>
-
-<h2 id=log>4. Telemetry Log</h2>
-<pre class=lb id=lg>Waiting for UDP tap...</pre>
-
-<p><b>How it works:</b> Systematic GF(2^8) Reed-Solomon UDP shards (dual-chamber 2+4 Ring 0, 2+2 Ring 3, lean 4+1 Ring 2) orbit Iowa, Frankfurt, Tokyo, and Sydney over private fiber. Inspect <tt>X-WWRAM-*</tt> headers via <tt>curl -I</tt>.</p><hr>
-<p>Laps: <span class="od f" id=lo>0000000</span> &nbsp;Hits: <span class="od f" id=ho>0000000</span> &nbsp;|&nbsp; <tt>[ ORBIT ] [ 0 B DISK ] [ VIEWERS: <span id=sv>0</span> ]</tt></p>
-
-<script>(()=>{
-const $=i=>document.getElementById(i),T=(i,v)=>$(i).textContent=v,
-R=[...document.querySelectorAll(".r")],L=R.map(r=>r.getTotalLength()),
-P=["Iowa","Frankfurt","Tokyo","Sydney","Iowa"],KM=40075,AU=149597870.7,
-MS=[[0,"Earth"],[384400,"Moon"],[225e6,"Mars"],[778.5e6,"Jupiter"],[1434e6,"Saturn"],[2871e6,"Uranus"],[4495e6,"Neptune"],[5906e6,"Pluto"],[25e9,"Voyager 1"],[9461e9,"1 LY"]],
-fk=k=>k>=1e9?(k/1e9).toFixed(2)+"B km":k>=1e6?(k/1e6).toFixed(1)+"M km":k>=1e3?(k/1e3).toFixed(0)+"k km":Math.round(k)+" km",
-pt=f=>{let p=((f%1)+1)%1,h=Math.min(p*4|0,3);return R[h].getPointAtLength(L[h]*(p*4-h))},
-mv=(e,p)=>{e.setAttribute("cx",p.x);e.setAttribute("cy",p.y)};
-let S={},sA="0x0001",sK="day:1",slw=0,hop=0,hAt=performance.now(),gAt=0,rM=-1;
-const sv=()=>sK[0]=="d"?(S.starsArr&&S.starsArr[+sK.slice(4)-1])||S.starDay1||0:S[sK]||0,
-sh=i=>{let a=$("lh"),b=$("nh");if(a)a.textContent=P[i%4];if(b)b.textContent=P[i%4+1]};
-
-function ren(d){
-  S=d;let md=!d.alive?"FLATLINE":d.orbitMode=="hibernating"?"HIBERNATING":"ALIVE";
-  T("m",`${md} | ${d.viewers||0} viewers`);T("sa",md);T("sr",(d.rttMs||"--")+" ms");
-  T("sd",Number(d.photonDutyPct||0).toFixed(2)+"%");T("sh",d.eccHeals||0);T("sk",d.killsSurvived||0);T("sv",d.viewers||0);
-  let km=(d.lap||0)*KM,p=MS[0],nx=MS[MS.length-1];
-  T("ck",`${fk(km)} (${(km/AU).toFixed(2)} AU)`);T("cc",`CHAMBERS: ${d.ring0ChambersAlive||0}/2 (2+4 RS)`);
-  for(let i=1;i<MS.length;i++){if(km<MS[i][0]){p=MS[i-1];nx=MS[i];break}p=MS[i]}
-  let pc=nx[0]>p[0]?Math.min(100,Math.max(0,(km-p[0])/(nx[0]-p[0])*100)):100;
-  $("cb").style.width=pc.toFixed(1)+"%";T("cl",`Past ${p[1]} -> ${nx[1]} (${pc.toFixed(1)}%, ${fk(Math.max(0,nx[0]-km))} left)`);
-  let h=d.rttHistory||[];
-  if(h.length){
-    let mn=1e9,mx=0,sm=0,pts=[],hh="",n=Math.max(1,h.length-1);
-    for(let[r]of h){if(r<mn)mn=r;if(r>mx)mx=r;sm+=r}
-    let pd=Math.max(4,Math.round((mx-mn)*.25)),lo=Math.max(0,mn-pd),hi=mx+pd,sp=Math.max(1,hi-lo);
-    h.forEach(([r,,hl],j)=>{let x=h.length==1?370:j/n*736+2,y=66-(r-lo)/sp*58;pts.push(x.toFixed(1)+","+y.toFixed(1));if(hl>0)hh+=`<circle cx=${x.toFixed(1)} cy=${y.toFixed(1)} r=3 fill=#fc3 />`});
-    $("ol").setAttribute("points",pts.join(" "));$("oh").innerHTML=hh;T("o1",hi+"ms");T("o0",lo+"ms");
-    T("os",`MIN ${mn} AVG ${(sm/h.length).toFixed(1)} MAX ${mx} ms | DWELL ${d.dwellUs||0} us`);
-  }
-  let ws=d.workspace||{};
-  if(!ws.active){T("wt","RING 1 WORKSPACE: IDLE");$("wy").style.display="none";$("wb").innerHTML=""}
-  else{
-    $("wy").style.display="block";let tc=Math.max(1,ws.totalChunks||1),hx=(ws.regHex||"").padEnd(32,"0").toUpperCase(),rh="";
-    T("wt",`RING ${ws.ringId||1} LIVE: LAP #${ws.lap||0} | ${ws.steps||0} STEPS`);
-    $("wr").style.width=Math.min(100,((ws.chunk||0)+1)/tc*100).toFixed(1)+"%";T("wm",`Chunk ${(ws.chunk||0)+1}/${tc}`);
-    for(let b=0;b<16;b++){let x=hx.slice(b*2,b*2+2);rh+=`<span class="rb${x!="00"?" z":""}">${b.toString(16).toUpperCase()}:${x}</span>`}
-    $("wg").innerHTML=rh;
-  }
-  let mk=(d.starMask||0)|1;
-  if(mk!==rM){
-    rM=mk;let rows=[];
-    for(let i=1;i<=25;i++)if(mk&(1<<(i-1)))rows.push(["0x"+i.toString(16).toUpperCase().padStart(4,"0"),"day:"+i,i<=24?`Day ${Math.ceil(i/2)} Part ${i%2?1:2}`:"Bonus","v"+i,(d.starsArr&&d.starsArr[i-1])||0]);
-    rows.push(["0x0020","stars","Total Stars","vs",d.stars||0],["0x0028","eccHeals","RS Heals","ve",d.eccHeals||0],["0x0030","killsSurvived","kill -9 Survived","vk",d.killsSurvived||0]);
-    $("tb").innerHTML=rows.map(([a,k,l,id,v],i)=>`<tr><td><a href=#mem data-k="${k}" data-a="${a}">${a}</a></td><td>${l}</td><td><tt id=${id}>${v}</tt></td>${i?"":`<td rowspan=${rows.length}><tt id=lh>Iowa</tt></td><td rowspan=${rows.length}><tt id=nh>Frankfurt</tt></td>`}</tr>`).join("");
-  }else{
-    for(let i=1;i<=25;i++)if(mk&(1<<(i-1))){let e=$("v"+i);if(e)e.textContent=(d.starsArr&&d.starsArr[i-1])||0}
-    T("vs",d.stars||0);T("ve",d.eccHeals||0);T("vk",d.killsSurvived||0);
-  }
-  T("lo",String(d.lap||0).padStart(7,"0"));T("ho",String(d.visitorHits||0).padStart(7,"0"));
-  if(d.guestbookEntries&&d.guestbookEntries.length)T("gl",d.guestbookEntries.map(e=>`[lap #${e.lapSigned} | ${fk(Math.max(0,(d.lap||0)-(e.lapSigned||0))*KM)}] ${e.name}: ${e.msg}`).join("\n"));
-  if(d.recentLogs&&d.recentLogs.length)T("lg",d.recentLogs.slice(0,15).map(l=>`[${new Date(l.ts).toLocaleTimeString()}] ${l.text}`).join("\n"));
-  if(!slw)T("sl",d.alive?`Inspecting ${sA} = ${sv()} (lap #${d.lap}, ${d.rttMs} ms)`:"Waiting for heartbeat...");
-}
-
-$("tb").onclick=e=>{let t=e.target;if(t.tagName!="A"||slw)return;e.preventDefault();sA=t.dataset.a;sK=t.dataset.k;T("sl",`Selected ${sA} = ${sv()}. Press Follow.`)};
-$("fb").onclick=()=>{
-  if(slw)return;slw=1;$("fb").disabled=1;T("sl",`CPU stalled waiting for ${sA}...`);let t0=performance.now();
-  (function go(n){let p=Math.min((n-t0)/6e3,1),h=Math.min(p*4|0,3);sh(h);mv($("pk"),R[h].getPointAtLength(L[h]*(p==1?1:p*4-h)));
-    if(p<1)requestAnimationFrame(go);else{slw=0;$("fb").disabled=0;sh(0);T("sl",`Read ${sA} -> ${sv()} (real ${S.rttMs||"--"} ms)`)}})(t0);
-};
-(function lp(n){
-  if(!slw&&S.alive){let lm=Math.max(80,(S.rttMs||320)/4);mv($("pk"),R[hop].getPointAtLength(L[hop]*Math.min((n-hAt)/lm,1)))}
-  if(gAt){let g=(n-gAt)/Math.max(330,S.rttMs||330);if(g>=1){gAt=0;mv($("gp"),{x:-20,y:-20})}else mv($("gp"),pt(g))}
-  if(S.workspace&&S.workspace.active){let tc=Math.min(16,Math.max(1,S.workspace.totalChunks||1)),b=(n%Math.max(250,S.rttMs||330))/Math.max(250,S.rttMs||330),h="";
-    for(let c=0;c<tc;c++){let p=pt(b+c/tc);h+=`<circle cx=${p.x.toFixed(1)} cy=${p.y.toFixed(1)} r=4 fill=#3ef />`}$("wb").innerHTML=h}
-  requestAnimationFrame(lp);
-})(performance.now());
-$("gf").onsubmit=async e=>{
-  e.preventDefault();$("gbtn").disabled=1;T("gs","injecting...");
-  try{let r=await fetch("/guestbook",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:$("gn").value,msg:$("gm").value})}),j=await r.json();
-    if(r.ok){T("gs",`orbiting Ring 3 (${r.headers.get("X-WWRAM-Wait-Ms")||"?"} ms)`);$("gm").value="";gAt=performance.now()}else T("gs",j.error||"err")}
-  catch{T("gs","net err")}$("gbtn").disabled=0;
-};
-fetch("/api/state").then(r=>r.json()).then(ren).catch(()=>{});
-if(window.EventSource){let es=new EventSource("/events");es.addEventListener("snapshot",e=>{try{ren(JSON.parse(e.data))}catch{}});
-  es.addEventListener("pulses",e=>{try{let l=JSON.parse(e.data);if(l.length){hop=l[l.length-1].hop||0;hAt=performance.now();if(!slw)sh(hop)}}catch{}})}
-})();</script></body></html>
+<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>World Wide RAM</title><style>body{background:#c0c0c0;max-width:660px;margin:8px auto;padding:0 8px}pre{background:#001824;color:#6f6;border:2px inset #fff;padding:6px;overflow:auto}table{background:#dfdfdf;border-collapse:collapse;width:100%}td,th{border:1px solid #666;padding:3px}</style>
+<center><h1>World Wide <i>RAM</i></h1>0 B RAM · 0 B disk · Subsea fiber delay-line computer<br>
+<a href=https://github.com/csinko/world-wide-ram>GitHub</a> ·
+<a href=https://github.com/csinko/world-wide-ram/blob/master/docs/RFC-0001.txt>RFC-0001</a> ·
+<a href=https://github.com/csinko/world-wide-ram/blob/master/man/orbit.1.txt>orbit(1)</a> ·
+<a href=https://github.com/csinko/world-wide-ram/blob/master/mission-control/play.html>.orb IDE</a></center><hr>
+<pre id=sc>Waiting for Ring 0...</pre>
+<h3>Ring 0 · Stars</h3><table><tr><th>ADDR<th>DAY<th>ANSWER<tbody id=st></table>
+<h3>Ring 3 · Guestbook</h3>
+<form id=gf><input id=gn maxlength=12 size=9 placeholder=Name required> <input id=gm maxlength=32 size=22 placeholder=Msg required> <button id=gb>Sign</button> <span id=gs></span></form>
+<pre id=sg style=background:#fff;color:#000>Waiting...</pre>
+<script>
+let S={},H=0,A=0,P=JSON.parse,E=new EventSource("/events");
+E.addEventListener("snapshot",e=>{
+let d=S=P(e.data),r="",m=d.starMask|1;
+for(let i=1;i<26;i++)if(m&1<<i-1)r+=`<tr><td>0x${i.toString(16).padStart(4,0)}<td>D${i+1>>1}P${2-i%2}<td>${(d.starsArr||[])[i-1]||0}`;
+st.innerHTML=r;
+sg.textContent=(d.guestbookEntries||[]).map(x=>`[#${x.lapSigned}] ${x.name}: ${x.msg}`).join("\n");
+});
+E.addEventListener("pulses",e=>{let l=P(e.data),p=l.at(-1);if(p){H=p.t=="hop"?p.f:0;A=performance.now()}});
+(function L(n){
+let d=S,p=d.alive?((H+Math.min((n-A)/(Math.max(250,d.rttMs||330)/4),1))%4)*14|0:0,
+h=d.rttHistory||[],q="",lo=1e9,hi=0,w=d.workspace||{};
+for(let[x]of h){if(x<lo)lo=x;if(x>hi)hi=x}
+for(let[x]of h)q+="▁▂▃▄▅▆▇█"[Math.min(7,(x-lo)/Math.max(1,hi-lo)*7.9|0)];
+sc.textContent=`IOWA          FRANKFURT     TOKYO         SYDNEY        IOWA\n${"·".repeat(p)}●${"·".repeat(55-p)}\nRTT [${q||"..."}] ${lo<1e9?lo+"/"+hi+"ms":""}\n${d.alive?"ALIVE":"WAIT"} | ${d.rttMs||0}ms | FIBER ${(d.photonDutyPct||0).toFixed(2)}% | HEALS ${d.eccHeals||0} | KILL-9 ${d.killsSurvived||0} | VIEW ${d.viewers||0}\nLAP #${d.lap||0} (${((d.lap||0)/3733).toFixed(2)} AU) | HITS ${d.visitorHits||0} | CH ${d.ring0ChambersAlive||0}/2 | R1 ${w.active?"#"+w.lap:"IDLE"}`;
+requestAnimationFrame(L);
+})(0);
+gf.onsubmit=async e=>{e.preventDefault();gb.disabled=1;let r=await fetch("/guestbook",{method:"POST",body:JSON.stringify({name:gn.value,msg:gm.value})}).catch(()=>{});gs.textContent=r&&r.ok?r.headers.get("X-WWRAM-Wait-Ms")+"ms":"err";if(r&&r.ok)gm.value="";gb.disabled=0};
+</script>

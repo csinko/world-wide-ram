@@ -33,10 +33,15 @@ pub const PKT_FLAG_ECHO: u8 = 0x01;
 pub const PKT_PARK_MAX: u8 = 0x7F;
 
 pub const MAGIC: [u8; 4] = *b"ORB0";
+pub const MAGIC_COMPACT: [u8; 4] = *b"ORB2";
 pub const PROTO_VERSION: u8 = 1;
 pub const MAX_HOPS: usize = 8;
 pub const MAX_PAYLOAD: usize = 1024;
 pub const HEADER_SIZE: usize = 112;
+/// Fixed prefix + trailing CRC32 of an `ORB2` compact packet (28 B fixed + 8*route_len + 4 B CRC).
+/// For our 4-continent planetary ring, total ORBIT header is 64 bytes (down from 112 B).
+pub const COMPACT_FIXED_SIZE: usize = 28;
+pub const COMPACT_CRC_SIZE: usize = 4;
 
 /// Ring 0 carries the permanent 25-day heartbeat and solved-star archive.
 pub const RING_HEARTBEAT: u16 = 0;
@@ -232,6 +237,8 @@ impl Default for HeartbeatPayload {
 
 impl HeartbeatPayload {
     pub const SIZE: usize = 36 + (25 * 8); // 236 bytes
+    pub const COMPACT_MAGIC: [u8; 4] = *b"HBK1";
+    pub const COMPACT_HDR_SIZE: usize = 38;
 
     pub fn encode(&self, out: &mut [u8]) -> usize {
         out[0..8].copy_from_slice(&self.born_epoch_ms.to_be_bytes());
@@ -249,7 +256,58 @@ impl HeartbeatPayload {
         Self::SIZE
     }
 
+    /// Compact variable-length encoding (`HBK1`): 38 B header + 8 B per solved star bit in `star_mask`.
+    /// With 6 solved stars this is 86 bytes instead of 236 bytes, growing +8 B per new star.
+    pub fn encode_compact(&self, out: &mut [u8]) -> Option<usize> {
+        let mask = self.star_mask & ((1u32 << 25) - 1);
+        let needed = Self::COMPACT_HDR_SIZE + (mask.count_ones() as usize) * 8;
+        if out.len() < needed {
+            return None;
+        }
+        out[0..4].copy_from_slice(&Self::COMPACT_MAGIC);
+        out[4..12].copy_from_slice(&self.born_epoch_ms.to_be_bytes());
+        out[12..20].copy_from_slice(&self.total_laps.to_be_bytes());
+        out[20..28].copy_from_slice(&self.total_ecc_heals.to_be_bytes());
+        out[28..32].copy_from_slice(&self.total_alu_kills_survived.to_be_bytes());
+        out[32] = self.active_day;
+        out[33] = self.ota_version;
+        out[34..38].copy_from_slice(&mask.to_be_bytes());
+        let mut off = Self::COMPACT_HDR_SIZE;
+        for (i, star) in self.stars.iter().enumerate() {
+            if (mask & (1u32 << i)) != 0 {
+                out[off..off + 8].copy_from_slice(&star.to_be_bytes());
+                off += 8;
+            }
+        }
+        Some(off)
+    }
+
     pub fn decode(inp: &[u8]) -> Option<Self> {
+        if inp.len() >= Self::COMPACT_HDR_SIZE && inp[0..4] == Self::COMPACT_MAGIC {
+            let mask = u32::from_be_bytes(inp[34..38].try_into().ok()?) & ((1u32 << 25) - 1);
+            let needed = Self::COMPACT_HDR_SIZE + (mask.count_ones() as usize) * 8;
+            if inp.len() < needed {
+                return None;
+            }
+            let mut stars = [0i64; 25];
+            let mut off = Self::COMPACT_HDR_SIZE;
+            for (i, slot) in stars.iter_mut().enumerate() {
+                if (mask & (1u32 << i)) != 0 {
+                    *slot = i64::from_be_bytes(inp[off..off + 8].try_into().ok()?);
+                    off += 8;
+                }
+            }
+            return Some(Self {
+                born_epoch_ms: u64::from_be_bytes(inp[4..12].try_into().ok()?),
+                total_laps: u64::from_be_bytes(inp[12..20].try_into().ok()?),
+                total_ecc_heals: u64::from_be_bytes(inp[20..28].try_into().ok()?),
+                total_alu_kills_survived: u32::from_be_bytes(inp[28..32].try_into().ok()?),
+                active_day: inp[32],
+                ota_version: inp[33],
+                star_mask: mask,
+                stars,
+            });
+        }
         if inp.len() < Self::SIZE {
             return None;
         }
@@ -495,6 +553,9 @@ pub struct OrbitPacket {
     pub total_dwell_us: u32,
     pub lap_start_ms: u64,
     pub hops: [RouteHop; MAX_HOPS],
+    /// When true, `encode()` emits the compact `ORB2` wire header (64 B for 4 hops vs 112 B `ORB0`).
+    /// `decode()` preserves this flag so reflectors seamlessly forward both v1 and v2 packets.
+    pub compact: bool,
     pub payload_len: u16,
     pub payload: [u8; MAX_PAYLOAD],
 }
@@ -519,6 +580,7 @@ impl Default for OrbitPacket {
             total_dwell_us: 0,
             lap_start_ms: 0,
             hops: [RouteHop::default(); MAX_HOPS],
+            compact: false,
             payload_len: 0,
             payload: [0u8; MAX_PAYLOAD],
         }
@@ -560,7 +622,129 @@ impl OrbitPacket {
         Some(self.hops[next])
     }
 
+    fn can_encode_compact(&self) -> bool {
+        self.ring_id <= u8::MAX as u16
+            && self.lap <= u32::MAX as u64
+            && self.stripe_id <= u16::MAX as u32
+            && self.shard_idx < 16
+            && self.data_shards < 16
+            && self.parity_shards < 16
+            && self.hop_count as usize <= MAX_HOPS
+            && self.hop_idx < 16
+            && self.full_route_len() as usize <= MAX_HOPS
+            && (self.lap_start_ms >> 48) == 0
+    }
+
+    fn encode_compact(&self, buf: &mut [u8]) -> Option<usize> {
+        let plen = self.payload_len as usize;
+        let route_len = (self.full_route_len() as usize).min(MAX_HOPS);
+        let hdr_len = COMPACT_FIXED_SIZE + route_len * 8 + COMPACT_CRC_SIZE;
+        if plen > MAX_PAYLOAD || buf.len() < hdr_len + plen {
+            return None;
+        }
+        buf[0..4].copy_from_slice(&MAGIC_COMPACT);
+        buf[4] = ((self.kind as u8) & 0x0F)
+            | (((self.tier as u8) & 0x03) << 4)
+            | ((self.route_dir & 0x01) << 6)
+            | (if self.echo { 0x80 } else { 0 });
+        buf[5] = self.ring_id as u8;
+        buf[6..8].copy_from_slice(&self.payload_len.to_be_bytes());
+        buf[8..12].copy_from_slice(&(self.lap as u32).to_be_bytes());
+        buf[12..14].copy_from_slice(&(self.stripe_id as u16).to_be_bytes());
+        buf[14] = (self.shard_idx & 0x0F) | ((self.data_shards & 0x0F) << 4);
+        buf[15] = (self.parity_shards & 0x0F) | ((self.hop_count & 0x0F) << 4);
+        buf[16] = (self.hop_idx & 0x0F) | (((route_len as u8) & 0x0F) << 4);
+        buf[17] = self.park & PKT_PARK_MAX;
+        buf[18..20].copy_from_slice(&self.epoch.to_be_bytes());
+        let dwell16 = self.total_dwell_us.min(u16::MAX as u32) as u16;
+        buf[20..22].copy_from_slice(&dwell16.to_be_bytes());
+        let ts_be = self.lap_start_ms.to_be_bytes();
+        buf[22..28].copy_from_slice(&ts_be[2..8]);
+
+        for i in 0..route_len {
+            let off = COMPACT_FIXED_SIZE + i * 8;
+            let mut hbuf = [0u8; 8];
+            self.hops[i].encode(&mut hbuf);
+            buf[off..off + 8].copy_from_slice(&hbuf);
+        }
+
+        let crc_off = COMPACT_FIXED_SIZE + route_len * 8;
+        buf[hdr_len..hdr_len + plen].copy_from_slice(&self.payload[..plen]);
+        let crc = crc32_packet(&buf[0..crc_off], &buf[hdr_len..hdr_len + plen]);
+        buf[crc_off..crc_off + 4].copy_from_slice(&crc.to_be_bytes());
+        Some(hdr_len + plen)
+    }
+
+    fn decode_compact(buf: &[u8]) -> Option<Self> {
+        if buf.len() < COMPACT_FIXED_SIZE + COMPACT_CRC_SIZE || buf[0..4] != MAGIC_COMPACT {
+            return None;
+        }
+        let route_len = (buf[16] >> 4) as usize;
+        if route_len > MAX_HOPS {
+            return None;
+        }
+        let crc_off = COMPACT_FIXED_SIZE + route_len * 8;
+        let hdr_len = crc_off + COMPACT_CRC_SIZE;
+        if buf.len() < hdr_len {
+            return None;
+        }
+        let payload_len = u16::from_be_bytes([buf[6], buf[7]]);
+        let plen = payload_len as usize;
+        if plen > MAX_PAYLOAD || buf.len() < hdr_len + plen {
+            return None;
+        }
+        let expected_crc = u32::from_be_bytes(buf[crc_off..crc_off + 4].try_into().ok()?);
+        let actual_crc = crc32_packet(&buf[0..crc_off], &buf[hdr_len..hdr_len + plen]);
+        if expected_crc != actual_crc {
+            return None;
+        }
+
+        let kind = PacketKind::from_u8(buf[4] & 0x0F)?;
+        let tier = MemoryTier::from_u8((buf[4] >> 4) & 0x03)?;
+        let route_dir = (buf[4] >> 6) & 0x01;
+        let echo = (buf[4] & 0x80) != 0;
+
+        let mut hops = [RouteHop::default(); MAX_HOPS];
+        for (i, slot) in hops.iter_mut().take(route_len).enumerate() {
+            let off = COMPACT_FIXED_SIZE + i * 8;
+            let hbuf: [u8; 8] = buf[off..off + 8].try_into().ok()?;
+            *slot = RouteHop::decode(&hbuf);
+        }
+
+        let mut ts_be = [0u8; 8];
+        ts_be[2..8].copy_from_slice(&buf[22..28]);
+
+        let mut payload = [0u8; MAX_PAYLOAD];
+        payload[..plen].copy_from_slice(&buf[hdr_len..hdr_len + plen]);
+
+        Some(Self {
+            ring_id: buf[5] as u16,
+            kind,
+            tier,
+            route_dir,
+            lap: u32::from_be_bytes(buf[8..12].try_into().ok()?) as u64,
+            stripe_id: u16::from_be_bytes([buf[12], buf[13]]) as u32,
+            shard_idx: buf[14] & 0x0F,
+            data_shards: buf[14] >> 4,
+            parity_shards: buf[15] & 0x0F,
+            hop_count: buf[15] >> 4,
+            hop_idx: buf[16] & 0x0F,
+            echo,
+            park: buf[17] & PKT_PARK_MAX,
+            epoch: u16::from_be_bytes([buf[18], buf[19]]),
+            total_dwell_us: u16::from_be_bytes([buf[20], buf[21]]) as u32,
+            lap_start_ms: u64::from_be_bytes(ts_be),
+            hops,
+            compact: true,
+            payload_len,
+            payload,
+        })
+    }
+
     pub fn encode(&self, buf: &mut [u8]) -> Option<usize> {
+        if self.compact && self.can_encode_compact() {
+            return self.encode_compact(buf);
+        }
         let plen = self.payload_len as usize;
         if plen > MAX_PAYLOAD || buf.len() < HEADER_SIZE + plen {
             return None;
@@ -600,6 +784,9 @@ impl OrbitPacket {
     }
 
     pub fn decode(buf: &[u8]) -> Option<Self> {
+        if buf.len() >= 4 && buf[0..4] == MAGIC_COMPACT {
+            return Self::decode_compact(buf);
+        }
         if buf.len() < HEADER_SIZE || buf[0..4] != MAGIC || buf[4] != PROTO_VERSION {
             return None;
         }
@@ -645,6 +832,7 @@ impl OrbitPacket {
             total_dwell_us: u32::from_be_bytes(buf[32..36].try_into().ok()?),
             lap_start_ms: u64::from_be_bytes(buf[36..44].try_into().ok()?),
             hops,
+            compact: false,
             payload_len,
             payload,
         })
@@ -756,5 +944,81 @@ mod tests {
 
         decoded.target_version = 9;
         assert!(!decoded.verify(b"ota-key"));
+    }
+
+    #[test]
+    fn compact_orb2_packet_round_trip_and_crc() {
+        let mut pkt = OrbitPacket::default();
+        pkt.compact = true;
+        pkt.ring_id = 2;
+        pkt.kind = PacketKind::DataShard;
+        pkt.tier = MemoryTier::Ocean;
+        pkt.route_dir = 1;
+        pkt.lap = 1_329_595;
+        pkt.stripe_id = CHAMBER_BIT | 7;
+        pkt.shard_idx = 2;
+        pkt.data_shards = 3;
+        pkt.parity_shards = 1;
+        pkt.echo = false;
+        pkt.park = 3;
+        pkt.epoch = 0x1234;
+        pkt.total_dwell_us = 48;
+        pkt.lap_start_ms = 1_796_500_000_123;
+        pkt.set_route(&[
+            RouteHop::new([10, 128, 0, 2], 9000, 0),
+            RouteHop::new([10, 156, 0, 2], 9001, 1),
+            RouteHop::new([10, 146, 0, 2], 9002, 2),
+            RouteHop::new([10, 152, 0, 2], 9003, 3),
+        ]);
+        pkt.payload[..5].copy_from_slice(b"HELLO");
+        pkt.payload_len = 5;
+
+        let mut wire = [0u8; 256];
+        let len = pkt.encode(&mut wire).unwrap();
+        // 64 B ORB2 header for 4 hops + 5 B payload = 69 B (vs 117 B for ORB0!)
+        assert_eq!(len, 64 + 5);
+        assert_eq!(&wire[0..4], b"ORB2");
+
+        let dec = OrbitPacket::decode(&wire[..len]).unwrap();
+        assert!(dec.compact);
+        assert_eq!(dec.ring_id, 2);
+        assert_eq!(dec.lap, 1_329_595);
+        assert_eq!(dec.stripe_id, CHAMBER_BIT | 7);
+        assert_eq!(dec.data_shards, 3);
+        assert_eq!(dec.parity_shards, 1);
+        assert_eq!(dec.park, 3);
+        assert_eq!(dec.lap_start_ms, 1_796_500_000_123);
+        assert_eq!(dec.full_route_len(), 4);
+        assert_eq!(&dec.payload[..5], b"HELLO");
+
+        // Flip a payload byte -> CRC must reject
+        wire[64] ^= 0xFF;
+        assert!(OrbitPacket::decode(&wire[..len]).is_none());
+    }
+
+    #[test]
+    fn compact_heartbeat_hbk1_round_trip() {
+        let mut hb = HeartbeatPayload {
+            born_epoch_ms: 1_796_000_000_000,
+            total_laps: 1_329_595,
+            total_ecc_heals: 42,
+            total_alu_kills_survived: 3,
+            active_day: 6,
+            ota_version: 2,
+            star_mask: 0b11_1111,
+            stars: [0; 25],
+        };
+        hb.stars[0] = 2472;
+        hb.stars[1] = 152414;
+        hb.stars[2] = 3585;
+        hb.stars[3] = 5977;
+        hb.stars[4] = 318;
+        hb.stars[5] = 1284;
+
+        let mut buf = [0u8; 256];
+        let len = hb.encode_compact(&mut buf).unwrap();
+        assert_eq!(len, 38 + 6 * 8); // 86 bytes vs 236 bytes!
+        let dec = HeartbeatPayload::decode(&buf[..len]).unwrap();
+        assert_eq!(dec, hb);
     }
 }

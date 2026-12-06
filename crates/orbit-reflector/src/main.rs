@@ -8,7 +8,7 @@
 
 use orbit_proto::{
     trace, ControlAction, ControlPayload, OrbitPacket, OtaStager, OtaWavePayload, PacketKind,
-    RouteHop, MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_NIX_SWITCH,
+    RouteHop, MAX_HOPS, OTA_FLAG_EXEC_REFLECTOR, OTA_FLAG_NIX_SWITCH, RING_HEARTBEAT,
 };
 use std::env;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -108,8 +108,11 @@ struct ReflectorState {
 impl ReflectorState {
     fn new(region_id: u8) -> Self {
         Self {
-            active_version: 1,
-            prev_version: 1,
+            // Version 3 advertises ORB2 compact wire header support to orbit-alu.
+            // (Old reflectors receiving `deploy-wave 2` set active_version=2 while staging,
+            // so >= 3 guarantees the new binary is actually running before ORB2 activates!)
+            active_version: 3,
+            prev_version: 3,
             last_nonce: 0,
             pending_watchdog: None,
             active_splice: None,
@@ -378,7 +381,7 @@ fn handle_ota_wave(
     }
 
     st.prev_version = st.active_version;
-    st.active_version = wave.target_version;
+    st.active_version = wave.target_version.max(3);
     st.last_nonce = wave.nonce;
     st.pending_watchdog = Some((Instant::now(), 0));
 
@@ -487,8 +490,7 @@ fn forward_packet(
     }
 
     st.forwarded += 1;
-    if pkt.kind == PacketKind::Heartbeat || pkt.kind == PacketKind::OtaWave || st.forwarded % 8 == 0
-    {
+    if (pkt.ring_id == RING_HEARTBEAT && pkt.shard_idx == 0) || pkt.kind == PacketKind::OtaWave {
         emit_telemetry(
             sock,
             cfg.tel_addr,

@@ -210,6 +210,7 @@ impl Default for GuestbookStripe {
 
 impl GuestbookStripe {
     pub const MAGIC: [u8; 4] = *b"GBK0";
+    pub const COMPACT_MAGIC: [u8; 4] = *b"GBK1";
 
     pub fn push(&mut self, entry: GuestbookEntry) {
         let slot = (self.head_idx as usize) % GUESTBOOK_MAX_ENTRIES;
@@ -239,7 +240,79 @@ impl GuestbookStripe {
         Some(GUESTBOOK_STRIPE_SIZE)
     }
 
+    /// Compact variable-length encoding (`GBK1`): 10 B header + only populated slots,
+    /// storing `ts_sec (4 B) + lap_signed (4 B) + name_len (1 B) + msg_len (1 B) + name + msg`.
+    /// For 6 entries this is ~180 B instead of 1,040 B (5.8x smaller).
+    pub fn encode_compact(&self, out: &mut [u8]) -> Option<usize> {
+        let count = (self.count as usize).min(GUESTBOOK_MAX_ENTRIES);
+        if out.len() < 10 {
+            return None;
+        }
+        out[0..4].copy_from_slice(&Self::COMPACT_MAGIC);
+        out[4..8].copy_from_slice(&self.total_entries.to_be_bytes());
+        out[8] = self.head_idx;
+        out[9] = count as u8;
+        let mut off = 10usize;
+        for i in 0..count {
+            let e = &self.entries[i];
+            let nlen = (e.name_len as usize).min(GUESTBOOK_NAME_MAX);
+            let mlen = (e.msg_len as usize).min(GUESTBOOK_MSG_MAX);
+            let need = 10 + nlen + mlen;
+            if out.len() < off + need {
+                return None;
+            }
+            let ts_sec = (e.ts_ms / 1000).min(u32::MAX as u64) as u32;
+            let lap32 = e.lap_signed.min(u32::MAX as u64) as u32;
+            out[off..off + 4].copy_from_slice(&ts_sec.to_be_bytes());
+            out[off + 4..off + 8].copy_from_slice(&lap32.to_be_bytes());
+            out[off + 8] = nlen as u8;
+            out[off + 9] = mlen as u8;
+            out[off + 10..off + 10 + nlen].copy_from_slice(&e.name[..nlen]);
+            out[off + 10 + nlen..off + 10 + nlen + mlen].copy_from_slice(&e.msg[..mlen]);
+            off += need;
+        }
+        Some(off)
+    }
+
     pub fn decode(inp: &[u8]) -> Option<Self> {
+        if inp.len() >= 10 && inp[0..4] == Self::COMPACT_MAGIC {
+            let total_entries = u32::from_be_bytes(inp[4..8].try_into().ok()?);
+            let head_idx = inp[8];
+            let count = inp[9].min(GUESTBOOK_MAX_ENTRIES as u8);
+            let mut entries = [GuestbookEntry::default(); GUESTBOOK_MAX_ENTRIES];
+            let mut off = 10usize;
+            for slot in entries.iter_mut().take(count as usize) {
+                if inp.len() < off + 10 {
+                    return None;
+                }
+                let ts_sec = u32::from_be_bytes(inp[off..off + 4].try_into().ok()?) as u64;
+                let lap_signed = u32::from_be_bytes(inp[off + 4..off + 8].try_into().ok()?) as u64;
+                let nlen = (inp[off + 8] as usize).min(GUESTBOOK_NAME_MAX);
+                let mlen = (inp[off + 9] as usize).min(GUESTBOOK_MSG_MAX);
+                if inp.len() < off + 10 + nlen + mlen {
+                    return None;
+                }
+                let mut name = [0u8; GUESTBOOK_NAME_MAX];
+                let mut msg = [0u8; GUESTBOOK_MSG_MAX];
+                name[..nlen].copy_from_slice(&inp[off + 10..off + 10 + nlen]);
+                msg[..mlen].copy_from_slice(&inp[off + 10 + nlen..off + 10 + nlen + mlen]);
+                *slot = GuestbookEntry {
+                    ts_ms: ts_sec * 1000,
+                    lap_signed,
+                    name_len: nlen as u8,
+                    msg_len: mlen as u8,
+                    name,
+                    msg,
+                };
+                off += 10 + nlen + mlen;
+            }
+            return Some(Self {
+                total_entries,
+                head_idx,
+                count,
+                entries,
+            });
+        }
         if inp.len() < GUESTBOOK_STRIPE_SIZE || inp[0..4] != Self::MAGIC {
             return None;
         }
@@ -310,5 +383,44 @@ mod tests {
             &first.msg[..first.msg_len as usize],
             b"hello from iowa bhi/b"
         );
+    }
+
+    #[test]
+    fn guestbook_compact_round_trip_saves_bytes() {
+        let mut gb = GuestbookStripe::default();
+        for (i, (n, m)) in [
+            (&b"orbit"[..], &b"first packet around earth"[..]),
+            (&b"cam"[..], &b"hello subsea fiber"[..]),
+            (&b"jess"[..], &b"hi from orbit"[..]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            let e = GuestbookEntry::sanitized(
+                1_796_000_000_000 + (i as u64) * 5000,
+                100 + i as u64,
+                n,
+                m,
+            )
+            .unwrap();
+            gb.push(e);
+        }
+        let mut buf = [0u8; 2048];
+        let compact_len = gb.encode_compact(&mut buf).unwrap();
+        assert!(compact_len < 130, "expected <130 B, got {compact_len}");
+        let dec = GuestbookStripe::decode(&buf[..compact_len]).unwrap();
+        assert_eq!(dec.total_entries, 3);
+        assert_eq!(dec.count, 3);
+        assert_eq!(dec.head_idx, 3);
+        assert_eq!(
+            &dec.entries[1].name[..dec.entries[1].name_len as usize],
+            b"cam"
+        );
+        assert_eq!(
+            &dec.entries[1].msg[..dec.entries[1].msg_len as usize],
+            b"hello subsea fiber"
+        );
+        assert_eq!(dec.entries[1].lap_signed, 101);
+        assert_eq!(dec.entries[1].ts_ms, 1_796_000_005_000);
     }
 }

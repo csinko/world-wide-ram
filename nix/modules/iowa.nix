@@ -71,6 +71,9 @@ in {
         ORBIT_TELEMETRY = "127.0.0.1:9900";
         ORBIT_NIX_HOST = "iowa";
         ORBIT_NIX_CACHE_URL = cfg.nixCacheUrl;
+        ORBIT_COMPACT_WIRE = "1";
+        ORBIT_RING0_RS = "1+2";
+        ORBIT_RING3_RS = "1+1";
       };
       serviceConfig = {
         EnvironmentFile = cfg.secretFile;

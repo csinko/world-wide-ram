@@ -61,11 +61,30 @@ const CHAMBER_MISSING_TIMEOUT: Duration = Duration::from_secs(4);
 /// Freshness window for reporting live Ring 0 chambers in telemetry.
 const CHAMBER_ALIVE_WINDOW: Duration = Duration::from_secs(2);
 
+#[derive(Default)]
 struct AluConfig {
     bind_addr: String,
     socket_from_stdin: bool,
     tel_addr: Option<SocketAddrV4>,
     ota_secret: String,
+    compact_wire: bool,
+    ring0_rs: Option<(usize, usize)>,
+    ring3_rs: Option<(usize, usize)>,
+    ring3_single_chamber: bool,
+}
+
+fn parse_rs_pair(raw: &str) -> Option<(usize, usize)> {
+    let (ks, ms) = raw.split_once('+')?;
+    let k: usize = ks.trim().parse().ok()?;
+    let m: usize = ms.trim().parse().ok()?;
+    if (1..=MAX_RS_DATA_SHARDS).contains(&k)
+        && m <= MAX_RS_PARITY_SHARDS
+        && k + m <= DEFAULT_TOTAL_SHARDS
+    {
+        Some((k, m))
+    } else {
+        None
+    }
 }
 
 impl AluConfig {
@@ -83,12 +102,26 @@ impl AluConfig {
 
         let socket_from_stdin = args.iter().any(|a| a == "--socket-from-stdin")
             || env::var("ORBIT_SOCKET_FROM_STDIN").is_ok_and(|v| v == "1");
+        let compact_wire = args.iter().any(|a| a == "--compact-wire")
+            || env::var("ORBIT_COMPACT_WIRE").is_ok_and(|v| v == "1");
+        let ring0_rs = arg_val(&args, "--ring0-rs")
+            .or_else(|| env::var("ORBIT_RING0_RS").ok())
+            .and_then(|s| parse_rs_pair(&s));
+        let ring3_rs = arg_val(&args, "--ring3-rs")
+            .or_else(|| env::var("ORBIT_RING3_RS").ok())
+            .and_then(|s| parse_rs_pair(&s));
+        let ring3_single_chamber = args.iter().any(|a| a == "--ring3-single-chamber")
+            || env::var("ORBIT_RING3_SINGLE_CHAMBER").is_ok_and(|v| v == "1");
 
         Self {
             bind_addr,
             socket_from_stdin,
             tel_addr: tel_str.parse().ok(),
             ota_secret,
+            compact_wire,
+            ring0_rs,
+            ring3_rs,
+            ring3_single_chamber,
         }
     }
 }
@@ -975,6 +1008,26 @@ fn handle_guestbook_write(cfg: &AluConfig, rt: &mut AluRuntime, buf: &[u8]) {
     }
 }
 
+fn reflectors_support_orb2(pkt: &OrbitPacket) -> bool {
+    if pkt.compact {
+        return true;
+    }
+    let hc = (pkt.full_route_len() as usize).min(orbit_proto::MAX_HOPS);
+    if hc < 2 {
+        return false;
+    }
+    let mut seen_reflector = false;
+    for hop in &pkt.hops[..hc] {
+        if hop.region_id != 0 {
+            seen_reflector = true;
+            if hop.ota_version < 3 {
+                return false;
+            }
+        }
+    }
+    seen_reflector
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_web_stripe(
     sock: &UdpSocket,
@@ -1005,8 +1058,14 @@ fn process_web_stripe(
 
     let now = now_ms();
     let lap = tmpl.lap + 1;
-    retransmit_rs_stripe(sock, rt.epoch, tmpl, stripe_buf, k, m, now, tx_buf);
-    maybe_replenish_twin(sock, cfg, rt, tmpl, stripe_buf, k, m, now, false, tx_buf);
+    let mut out_tmpl = *tmpl;
+    if cfg.compact_wire && reflectors_support_orb2(&out_tmpl) {
+        out_tmpl.compact = true;
+    }
+    retransmit_rs_stripe(sock, rt.epoch, &out_tmpl, stripe_buf, k, m, now, tx_buf);
+    maybe_replenish_twin(
+        sock, cfg, rt, &out_tmpl, stripe_buf, k, m, now, false, tx_buf,
+    );
 
     // Emit the passing wave chunk to Mission Control (`WWWB` binary datagram, zero local cache).
     if let Some(tel) = cfg.tel_addr {
@@ -1038,28 +1097,59 @@ fn process_guestbook_stripe(
     healed: usize,
     tx_buf: &mut [u8; 2048],
 ) {
+    if cfg.ring3_single_chamber && (tmpl.stripe_id & CHAMBER_BIT) != 0 {
+        return;
+    }
     let Some(mut gb) = GuestbookStripe::decode(stripe_buf) else {
         return;
     };
     let lap = tmpl.lap + 1;
-    // Apply pending guestbook write to both Chamber A and Chamber B (expire after 180ms so both see it once).
+    // Apply pending guestbook write to both Chamber A and Chamber B (expire after 1.2s so both see it once).
     if let Some((mut entry, exp)) = rt.pending_guestbook_entry {
         let already_present = (0..gb.count as usize).any(|i| {
             let e = gb.entries[i];
-            e.ts_ms == entry.ts_ms && e.name == entry.name && e.msg == entry.msg
+            (e.ts_ms / 1000 == entry.ts_ms / 1000) && e.name == entry.name && e.msg == entry.msg
         });
         if !already_present {
             entry.lap_signed = lap;
             gb.push(entry);
-            let _ = gb.encode(stripe_buf);
         }
         if Instant::now() >= exp {
             rt.pending_guestbook_entry = None;
         }
     }
 
+    let (out_k, out_m) = cfg.ring3_rs.unwrap_or((k, m));
+    let used_len = if cfg.compact_wire {
+        let Some(n) = gb.encode_compact(stripe_buf) else {
+            return;
+        };
+        stripe_buf[n..].fill(0);
+        n
+    } else {
+        let Some(n) = gb.encode(stripe_buf) else {
+            return;
+        };
+        n
+    };
+    let needed_shard = used_len.div_ceil(out_k);
+    let (out_k, out_m, shard_len) = if needed_shard <= MAX_RS_SHARD_LEN {
+        (out_k, out_m, needed_shard.max(1))
+    } else {
+        // Fallback to minimum k that fits MAX_RS_SHARD_LEN
+        let min_k = used_len
+            .div_ceil(MAX_RS_SHARD_LEN)
+            .clamp(1, MAX_RS_DATA_SHARDS);
+        let fit_m = out_m.min(DEFAULT_TOTAL_SHARDS - min_k);
+        (min_k, fit_m, used_len.div_ceil(min_k).max(1))
+    };
+
     let now = now_ms();
     let mut out_tmpl = *tmpl;
+    out_tmpl.payload_len = shard_len as u16;
+    if cfg.compact_wire && reflectors_support_orb2(&out_tmpl) {
+        out_tmpl.compact = true;
+    }
     if let Some((target_ring, hc, new_hops, _)) = rt.pending_route_splice {
         if target_ring == tmpl.ring_id {
             out_tmpl.hop_count = hc;
@@ -1067,9 +1157,20 @@ fn process_guestbook_stripe(
             out_tmpl.route_dir = 0;
         }
     }
-    retransmit_rs_stripe(sock, rt.epoch, &out_tmpl, stripe_buf, k, m, now, tx_buf);
+    retransmit_rs_stripe(
+        sock, rt.epoch, &out_tmpl, stripe_buf, out_k, out_m, now, tx_buf,
+    );
     maybe_replenish_twin(
-        sock, cfg, rt, &out_tmpl, stripe_buf, k, m, now, true, tx_buf,
+        sock,
+        cfg,
+        rt,
+        &out_tmpl,
+        stripe_buf,
+        out_k,
+        out_m,
+        now,
+        !cfg.ring3_single_chamber,
+        tx_buf,
     );
 
     // Emit the passing Ring 3 guestbook wave to Mission Control (`WWGB` binary datagram).
@@ -1119,7 +1220,17 @@ fn process_heartbeat_stripe(
         }
     }
     rt.last_confirmed_star_mask = hb.star_mask;
-    hb.encode(stripe_buf);
+    let (out_k, out_m) = cfg.ring0_rs.unwrap_or((k, m));
+    let used_len = if cfg.compact_wire {
+        let Some(n) = hb.encode_compact(stripe_buf) else {
+            return;
+        };
+        stripe_buf[n..].fill(0);
+        n
+    } else {
+        hb.encode(stripe_buf)
+    };
+    let shard_len = used_len.div_ceil(out_k).clamp(1, MAX_RS_SHARD_LEN);
 
     let now = now_ms();
     let rtt_ms = if tmpl.lap_start_ms > 0 {
@@ -1138,6 +1249,10 @@ fn process_heartbeat_stripe(
     };
 
     let mut out_tmpl = *tmpl;
+    out_tmpl.payload_len = shard_len as u16;
+    if cfg.compact_wire && reflectors_support_orb2(&out_tmpl) {
+        out_tmpl.compact = true;
+    }
     if let Some((target_ring, hc, new_hops, _)) = rt.pending_route_splice {
         if target_ring == tmpl.ring_id {
             out_tmpl.hop_count = hc;
@@ -1146,9 +1261,11 @@ fn process_heartbeat_stripe(
         }
     }
 
-    retransmit_rs_stripe(sock, rt.epoch, &out_tmpl, stripe_buf, k, m, now, tx_buf);
+    retransmit_rs_stripe(
+        sock, rt.epoch, &out_tmpl, stripe_buf, out_k, out_m, now, tx_buf,
+    );
     maybe_replenish_twin(
-        sock, cfg, rt, &out_tmpl, stripe_buf, k, m, now, true, tx_buf,
+        sock, cfg, rt, &out_tmpl, stripe_buf, out_k, out_m, now, true, tx_buf,
     );
 
     let chambers_alive = rt.ring0_chambers_alive(rt.now);
@@ -1587,10 +1704,10 @@ fn emit_rs_stripe(
 /// process: on the wire, in the socket queue, or on the short loop. A kill then never takes away
 /// erasure margin; only packet loss does.
 fn echo_on_arrival(sock: &UdpSocket, rt: &AluRuntime, pkt: &OrbitPacket, tx_buf: &mut [u8; 2048]) {
-    // Ring 2 (web) & Ring 3 (guestbook) run dual-chamber 3+3 RS with auto-replenishing twins,
-    // so skipping short-loop echoes on them saves ~30% egress while keeping Ring 0 & Ring 1
-    // fully protected against SIGKILL at any instant.
+    // Ring 2 (web) & Ring 3 (guestbook) skip short-loop echoes; k=1 stripes decode immediately
+    // on the very first arriving shard with zero ALU accumulation window, so no echo is needed.
     if pkt.parity_shards == 0
+        || pkt.data_shards <= 1
         || (pkt.shard_idx as usize) >= DEFAULT_TOTAL_SHARDS
         || matches!(pkt.ring_id, RING_WEB_CONTENT | RING_GUESTBOOK)
     {
@@ -1885,6 +2002,7 @@ mod kill_tests {
                     socket_from_stdin: false,
                     tel_addr: None,
                     ota_secret: "test".into(),
+                    ..AluConfig::default()
                 },
                 rt: AluRuntime::with_epoch(1),
                 epoch: 1,
@@ -2433,6 +2551,7 @@ mod kill_tests {
             socket_from_stdin: false,
             tel_addr: None,
             ota_secret: "test".into(),
+            ..AluConfig::default()
         };
         let mut rt = AluRuntime::with_epoch(7);
         let hb = HeartbeatPayload {
@@ -2460,12 +2579,21 @@ mod kill_tests {
         ];
         encode_stripe(&d_slices, &mut p_slices).unwrap();
 
-        let route = [
+        let mut route = [
             RouteHop::new([127, 0, 0, 1], dst.port(), 0),
             RouteHop::new([127, 0, 0, 1], dst.port(), 1),
             RouteHop::new([127, 0, 0, 1], dst.port(), 2),
             RouteHop::new([127, 0, 0, 1], dst.port(), 3),
         ];
+        // Verify rolling-OTA gate: while any reflector is still v1/v2, stay ORB0 (never break old reflectors).
+        let mut v1_pkt = OrbitPacket::default();
+        v1_pkt.set_route(&route);
+        assert!(!reflectors_support_orb2(&v1_pkt));
+        for h in &mut route[1..] {
+            h.ota_version = 3;
+        }
+        v1_pkt.set_route(&route);
+        assert!(reflectors_support_orb2(&v1_pkt));
         let mut tx_buf = [0u8; 2048];
         let now = Instant::now();
         // Drop shards {0, 2, 4} (entire Eastbound!) AND shard {1} (Westbound): only {3, 5} arrive!
@@ -2519,6 +2647,7 @@ mod kill_tests {
             socket_from_stdin: false,
             tel_addr: None,
             ota_secret: "test".into(),
+            ..AluConfig::default()
         };
         let mut rt = AluRuntime::with_epoch(9);
         let mut chunk = WebAssetChunk {
@@ -2553,12 +2682,21 @@ mod kill_tests {
         ];
         encode_stripe(&d_slices, &mut p_slices).unwrap();
 
-        let route = [
+        let mut route = [
             RouteHop::new([127, 0, 0, 1], dst.port(), 0),
             RouteHop::new([127, 0, 0, 1], dst.port(), 1),
             RouteHop::new([127, 0, 0, 1], dst.port(), 2),
             RouteHop::new([127, 0, 0, 1], dst.port(), 3),
         ];
+        // Verify rolling-OTA gate: while any reflector is still v1/v2, stay ORB0 (never break old reflectors).
+        let mut v1_pkt = OrbitPacket::default();
+        v1_pkt.set_route(&route);
+        assert!(!reflectors_support_orb2(&v1_pkt));
+        for h in &mut route[1..] {
+            h.ota_version = 3;
+        }
+        v1_pkt.set_route(&route);
+        assert!(reflectors_support_orb2(&v1_pkt));
         let mut tx_buf = [0u8; 2048];
         let now = Instant::now();
         // Drop ALL Eastbound shards {0, 2, 4}; only Westbound {1, 3, 5} arrive!
@@ -2708,5 +2846,149 @@ mod kill_tests {
         }];
         sim.run_until(sim.now_us + 8 * LAP_US, &kills);
         assert_eq!(sim.out.stars, HashSet::from([(9u8, expected_hashes)]));
+    }
+
+    /// Enabling compact mode (`ORB2` + `HBK1` + `GBK1` + in-flight RS retune) shrinks live
+    /// legacy `ORB0` Ring 0 (236 B, 2+4) and Ring 3 (1,040 B, 2+2) waves in mid-air with zero
+    /// data loss and >70% fewer UDP wire bytes per lap.
+    #[test]
+    fn compact_mode_shrinks_ring0_and_ring3_in_flight() {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let recv_sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        recv_sock.set_nonblocking(true).unwrap();
+        let dst = match recv_sock.local_addr().unwrap() {
+            std::net::SocketAddr::V4(v) => v,
+            _ => unreachable!(),
+        };
+        let cfg = AluConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            ota_secret: "test".into(),
+            compact_wire: true,
+            ring0_rs: Some((1, 2)),
+            ring3_rs: Some((1, 1)),
+            ring3_single_chamber: false,
+            ..AluConfig::default()
+        };
+        let mut rt = AluRuntime::with_epoch(11);
+        let mut route = [
+            RouteHop::new([127, 0, 0, 1], dst.port(), 0),
+            RouteHop::new([127, 0, 0, 1], dst.port(), 1),
+            RouteHop::new([127, 0, 0, 1], dst.port(), 2),
+            RouteHop::new([127, 0, 0, 1], dst.port(), 3),
+        ];
+        // Verify rolling-OTA gate: while any reflector is still v1/v2, stay ORB0 (never break old reflectors).
+        let mut v1_pkt = OrbitPacket::default();
+        v1_pkt.set_route(&route);
+        assert!(!reflectors_support_orb2(&v1_pkt));
+        for h in &mut route[1..] {
+            h.ota_version = 3;
+        }
+        v1_pkt.set_route(&route);
+        assert!(reflectors_support_orb2(&v1_pkt));
+        let mut tx_buf = [0u8; 2048];
+        let now = Instant::now();
+
+        // 1) Feed legacy Ring 0 (ORB0 112B hdr, 236B payload, 2+4 RS) -> emits ORB2 64B hdr + HBK1 86B, 1+2 RS!
+        let mut hb = HeartbeatPayload {
+            born_epoch_ms: 1_796_000_000_000,
+            total_laps: 1_329_595,
+            star_mask: 0b11_1111,
+            ..HeartbeatPayload::default()
+        };
+        for i in 0..6 {
+            hb.stars[i] = (i as i64 + 1) * 1000;
+        }
+        let mut stripe = [0u8; DEFAULT_STRIPE_LEN];
+        let hb_len = hb.encode(&mut stripe);
+        let sl0 = hb_len.div_ceil(2);
+        for si in 0..2usize {
+            let mut pkt = OrbitPacket {
+                ring_id: RING_HEARTBEAT,
+                kind: PacketKind::Heartbeat,
+                stripe_id: 0,
+                shard_idx: si as u8,
+                data_shards: 2,
+                parity_shards: 4,
+                lap: 1_329_595,
+                epoch: 11,
+                payload_len: sl0 as u16,
+                ..OrbitPacket::default()
+            };
+            pkt.payload[..sl0].copy_from_slice(&stripe[si * sl0..(si + 1) * sl0]);
+            pkt.set_route(&route);
+            let _ = handle_stripe_shard(&sock, &cfg, &mut rt, &pkt, now, &mut tx_buf);
+        }
+        let mut r0_wire_bytes = 0usize;
+        let mut r0_pkts = 0usize;
+        let mut rx = [0u8; 2048];
+        while let Ok((n, _)) = recv_sock.recv_from(&mut rx) {
+            r0_wire_bytes += n;
+            r0_pkts += 1;
+            assert_eq!(&rx[0..4], b"ORB2");
+            let dec = OrbitPacket::decode(&rx[..n]).unwrap();
+            assert_eq!((dec.data_shards, dec.parity_shards), (1, 2));
+            assert_eq!(dec.payload_len, 86);
+            if dec.shard_idx == 0 {
+                let hb_out =
+                    HeartbeatPayload::decode(&dec.payload[..dec.payload_len as usize]).unwrap();
+                assert_eq!(hb_out.total_laps, 1_329_596);
+                assert_eq!(hb_out.star_mask, 0b11_1111);
+                assert_eq!(hb_out.stars[5], 6000);
+            }
+        }
+        assert_eq!(r0_pkts, 3);
+        assert_eq!(r0_wire_bytes, 3 * (64 + 86)); // 450 B vs legacy 6 * (112 + 118) = 1,380 B!
+
+        // 2) Feed legacy Ring 3 (ORB0 112B hdr, 1040B GBK0 payload, 2+2 RS) -> emits ORB2 + GBK1, 1+1 RS!
+        let mut gb = GuestbookStripe::default();
+        for (i, (n, m)) in [
+            (&b"orbit"[..], &b"hello earth"[..]),
+            (&b"cam"[..], &b"subsea ram"[..]),
+        ]
+        .iter()
+        .enumerate()
+        {
+            gb.push(GuestbookEntry::sanitized(1_796_000_000_000, 100 + i as u64, n, m).unwrap());
+        }
+        let mut gb_stripe = [0u8; DEFAULT_STRIPE_LEN];
+        let gb_len = gb.encode(&mut gb_stripe).unwrap();
+        let sl3 = gb_len.div_ceil(2);
+        for si in 0..2usize {
+            let mut pkt = OrbitPacket {
+                ring_id: RING_GUESTBOOK,
+                kind: PacketKind::DataShard,
+                stripe_id: 0,
+                shard_idx: si as u8,
+                data_shards: 2,
+                parity_shards: 2,
+                lap: 500,
+                epoch: 11,
+                payload_len: sl3 as u16,
+                ..OrbitPacket::default()
+            };
+            pkt.payload[..sl3].copy_from_slice(&gb_stripe[si * sl3..(si + 1) * sl3]);
+            pkt.set_route(&route);
+            let _ = handle_stripe_shard(&sock, &cfg, &mut rt, &pkt, now, &mut tx_buf);
+        }
+        let mut r3_wire_bytes = 0usize;
+        let mut r3_pkts = 0usize;
+        while let Ok((n, _)) = recv_sock.recv_from(&mut rx) {
+            r3_wire_bytes += n;
+            r3_pkts += 1;
+            assert_eq!(&rx[0..4], b"ORB2");
+            let dec = OrbitPacket::decode(&rx[..n]).unwrap();
+            assert_eq!((dec.data_shards, dec.parity_shards), (1, 1));
+            if dec.shard_idx == 0 {
+                let gb_out =
+                    GuestbookStripe::decode(&dec.payload[..dec.payload_len as usize]).unwrap();
+                assert_eq!(gb_out.count, 2);
+                assert_eq!(&gb_out.entries[1].name[..3], b"cam");
+            }
+        }
+        assert_eq!(r3_pkts, 2);
+        assert!(
+            r3_wire_bytes < 260,
+            "expected <260 B UDP wire for 2-entry Ring 3 1+1, got {r3_wire_bytes}"
+        ); // ~244 B vs legacy 4 * (112 + 520) = 2,528 B (>90% reduction!)
     }
 }
