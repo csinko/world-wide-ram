@@ -308,6 +308,19 @@ function handleTelemetryEvent(ev) {
     case "heartbeat":
       state.alive = true;
       state.lastHeartbeatTs = Date.now();
+      if (ev.born_ms && state.bornMs && ev.born_ms !== state.bornMs) {
+        // Fresh Ring 0 cold boot (new born_ms epoch): reset monotonic display latches honestly.
+        state.lap = 0;
+        state.eccHeals = 0;
+        state.killsSurvived = 0;
+        state.stars = 0;
+        state.starMask = 0;
+        state.activeDay = 0;
+        state.starDay1 = 0;
+        state.starsArr = new Array(25).fill(0);
+        state.rttHistory = [];
+        pushLog("Ring 0 cold-booted (new orbital epoch)", "ota");
+      }
       state.bornMs = ev.born_ms || state.bornMs;
       state.lap = Math.max(state.lap, ev.lap);
       state.rttMs = ev.rtt_ms;
