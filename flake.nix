@@ -12,16 +12,30 @@
         orbit = pkgs.rustPlatform.buildRustPackage {
           pname = "orbit";
           version = "0.2.2";
-          src = ./.;
+          # Web and infrastructure edits should reuse the tested binaries.
+          src = pkgs.lib.fileset.toSource {
+            root = ./.;
+            fileset = pkgs.lib.fileset.unions [
+              ./Cargo.toml ./Cargo.lock ./rustfmt.toml ./crates
+              ./examples/parallel_trees.orb ./puzzles/day1_p1.orb ./puzzles/day3_p2.orb
+            ];
+          };
           cargoLock.lockFile = ./Cargo.lock;
-          nativeCheckInputs = [ pkgs.curl ];
+          RUSTFLAGS = "-D warnings";
+          nativeCheckInputs = [ pkgs.curl pkgs.rustfmt ];
+          cargoTestFlags = [ "--workspace" ];
+          preCheck = "cargo fmt --all -- --check";
+          postCheck = "cargo check --offline -p orbit-proto --no-default-features";
         };
 
         # Strictly ZERO HTML/RFC/man files in Iowa's /nix/store closure!
         mission-control = pkgs.stdenvNoCC.mkDerivation {
           pname = "orbit-mission-control";
           version = "0.2.2";
-          src = ./mission-control;
+          src = pkgs.lib.fileset.toSource {
+            root = ./mission-control;
+            fileset = ./mission-control/server.mjs;
+          };
           installPhase = ''
             mkdir -p $out/share/mission-control $out/bin
             cp server.mjs $out/share/mission-control/
@@ -62,6 +76,11 @@
           default = o.orbit;
           inherit (o) orbit mission-control;
         } // pkgs.lib.optionalAttrs (pkgs.stdenv.hostPlatform.system == "x86_64-linux") {
+          test = import ./nix/tests/regression.nix {
+            inherit pkgs;
+            inherit (o) orbit mission-control;
+          };
+
           mission-control-image = pkgs.dockerTools.buildLayeredImage {
             name = "ghcr.io/orbit-aoc/mission-control";
             tag = "latest";
@@ -134,6 +153,7 @@
       };
 
       checks.x86_64-linux = {
+        regression = self.packages.x86_64-linux.test;
         planetary-vm-test = import ./nix/tests/planetary.nix {
           pkgs = linuxPkgs;
           orbitPkg = linuxOrbit.orbit;

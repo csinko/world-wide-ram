@@ -37,6 +37,21 @@
      the sending reflector; westbound adds 2 ms. No production RTT is measured.
 ```
 
+## Regression tests
+
+On x86-64 Linux, run the same sandboxed check as CI from the repo root.
+
+```sh
+nix build .#test --no-link -L
+```
+
+Nix caches successful builds. Web changes reuse the tested Rust binaries.
+The suite checks the compiler and VM, simulated loss and restarts, and the
+packed page against a local six-reflector network. It uses generated grids
+and public samples. No cloud credentials, private puzzle inputs or KVM are
+needed. For the separate four-VM systemd check, run
+`nix build .#checks.x86_64-linux.planetary-vm-test --no-link -L` with KVM.
+
 ## Quickstart
 
 Launch the local 4-continent Digital Twin and read-only observatory (`http://localhost:8080`):
@@ -58,6 +73,40 @@ In a second terminal:
 ./target/release/orbit reroute --hops 0@127.0.0.1:9000,1@127.0.0.1:9101,2@127.0.0.1:9102
 ./target/release/orbit deploy-wave 2
 ```
+
+## Resilience and independent stripe execution
+
+Use a temporary working directory without `.orbit.env` for the Digital Twin.
+Clear any cloud `ORBIT_*` overrides and pass `--home 127.0.0.1:9000` to local
+commands. The following options are opt-in.
+
+- `orbit-sim --dual-provider --blackout-target primary --blackout-at-ms 5000 --blackout-ms 1000`
+  starts reflector sets on loopback ports 9101–9103 and 9201–9203. The outage
+  starts five seconds after simulator startup. Targets are `home`, `primary`,
+  `secondary` and `all`. Timed tests default to zero random loss and jitter.
+- `orbit-alu --resilient` enables HBK2 when it saves bytes, adds a second
+  reflector circuit for chamber B on three-reflector routes, and adds one
+  parity shard for ten seconds after confirmed loss, subject to shard limits.
+  Baselines are 1+2 for the heartbeat, 4+1 for the standard web stripe and
+  1+1 for a compact guestbook that fits one data shard. Use dual-chamber
+  publishing for Ring 2 protection. Both routes still share Home.
+- To separate providers, pass both `--primary-hops 127.0.0.1:9101,127.0.0.1:9102,127.0.0.1:9103`
+  and `--secondary-hops 127.0.0.1:9201,127.0.0.1:9202,127.0.0.1:9203` to
+  `orbit-alu`. This enables resilient mode. Each list gives three distinct
+  reflector addresses in the same region order. Home assigns the two paths
+  on re-emission. For immediate separation, launch via `--entry 127.0.0.1:9000`
+  in the twin. Send reflector-side controls to both paths.
+- `orbit run` and `orbit inject` accept `--map-laps N` (0–255). Every stripe
+  runs its first N passes independently with private inline registers.
+  Store partial results in the packet. The last stripe's registers seed
+  ordered reduction, where the program can commit a star. See
+  [parallel_trees.orb](examples/parallel_trees.orb) for an ASCII example
+  with `--map-laps 1`. The default is zero.
+
+Upgrade Mission Control before the reflectors for WHP1 telemetry. Use a
+map-aware ALU before injecting mapped jobs. Before reverting to an older
+ALU, finish those jobs and run the current ALU with just `--compact-wire`
+until both heartbeat chambers have re-encoded as HBK1.
 
 ## Components
 
