@@ -239,6 +239,7 @@ impl HeartbeatPayload {
     pub const SIZE: usize = 36 + (25 * 8); // 236 bytes
     pub const COMPACT_MAGIC: [u8; 4] = *b"HBK1";
     pub const COMPACT_HDR_SIZE: usize = 38;
+    pub const VARINT_MAGIC: [u8; 4] = *b"HBK2";
 
     pub fn encode(&self, out: &mut [u8]) -> usize {
         out[0..8].copy_from_slice(&self.born_epoch_ms.to_be_bytes());
@@ -264,14 +265,7 @@ impl HeartbeatPayload {
         if out.len() < needed {
             return None;
         }
-        out[0..4].copy_from_slice(&Self::COMPACT_MAGIC);
-        out[4..12].copy_from_slice(&self.born_epoch_ms.to_be_bytes());
-        out[12..20].copy_from_slice(&self.total_laps.to_be_bytes());
-        out[20..28].copy_from_slice(&self.total_ecc_heals.to_be_bytes());
-        out[28..32].copy_from_slice(&self.total_alu_kills_survived.to_be_bytes());
-        out[32] = self.active_day;
-        out[33] = self.ota_version;
-        out[34..38].copy_from_slice(&mask.to_be_bytes());
+        self.encode_header(out, mask, Self::COMPACT_MAGIC);
         let mut off = Self::COMPACT_HDR_SIZE;
         for (i, star) in self.stars.iter().enumerate() {
             if (mask & (1u32 << i)) != 0 {
@@ -282,19 +276,84 @@ impl HeartbeatPayload {
         Some(off)
     }
 
-    pub fn decode(inp: &[u8]) -> Option<Self> {
-        if inp.len() >= Self::COMPACT_HDR_SIZE && inp[0..4] == Self::COMPACT_MAGIC {
-            let mask = u32::from_be_bytes(inp[34..38].try_into().ok()?) & ((1u32 << 25) - 1);
-            let needed = Self::COMPACT_HDR_SIZE + (mask.count_ones() as usize) * 8;
-            if inp.len() < needed {
+    fn encode_header(&self, out: &mut [u8], mask: u32, magic: [u8; 4]) {
+        out[0..4].copy_from_slice(&magic);
+        out[4..12].copy_from_slice(&self.born_epoch_ms.to_be_bytes());
+        out[12..20].copy_from_slice(&self.total_laps.to_be_bytes());
+        out[20..28].copy_from_slice(&self.total_ecc_heals.to_be_bytes());
+        out[28..32].copy_from_slice(&self.total_alu_kills_survived.to_be_bytes());
+        out[32] = self.active_day;
+        out[33] = self.ota_version;
+        out[34..38].copy_from_slice(&mask.to_be_bytes());
+    }
+
+    /// HBK2 uses signed ZigZag values followed by unsigned LEB128. Keep
+    /// HBK1 when its fixed-width representation is as small or smaller.
+    pub fn encode_smallest(&self, out: &mut [u8]) -> Option<usize> {
+        let mask = self.star_mask & ((1 << 25) - 1);
+        let answers = self
+            .stars
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, &v)| ((v as u64) << 1) ^ ((v >> 63) as u64));
+        let size: usize = answers
+            .clone()
+            .map(|n| (64 - n.leading_zeros() as usize).max(1).div_ceil(7))
+            .sum();
+        if size >= mask.count_ones() as usize * 8 {
+            return self.encode_compact(out);
+        }
+        let end = Self::COMPACT_HDR_SIZE + size;
+        if out.len() < end {
+            return None;
+        }
+        self.encode_header(out, mask, Self::VARINT_MAGIC);
+        let mut off = Self::COMPACT_HDR_SIZE;
+        for mut n in answers {
+            while n >= 128 {
+                out[off] = (n as u8) | 0x80;
+                off += 1;
+                n >>= 7;
+            }
+            out[off] = n as u8;
+            off += 1;
+        }
+        Some(off)
+    }
+
+    fn read_answer(inp: &[u8], off: &mut usize) -> Option<i64> {
+        let mut n = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *inp.get(*off)?;
+            *off += 1;
+            // Reject overflow and non-minimal encodings, including a
+            // truncated continuation followed by zero RS padding.
+            if (shift == 63 && b > 1) || (shift > 0 && b == 0) {
                 return None;
             }
+            n |= u64::from(b & 0x7f) << shift;
+            if b < 128 {
+                return Some((n >> 1) as i64 ^ -((n & 1) as i64));
+            }
+        }
+        None
+    }
+
+    pub fn decode(inp: &[u8]) -> Option<Self> {
+        let variable = inp.starts_with(&Self::VARINT_MAGIC);
+        if variable || inp.starts_with(&Self::COMPACT_MAGIC) {
+            let mask = u32::from_be_bytes(inp.get(34..38)?.try_into().ok()?) & ((1u32 << 25) - 1);
             let mut stars = [0i64; 25];
             let mut off = Self::COMPACT_HDR_SIZE;
             for (i, slot) in stars.iter_mut().enumerate() {
                 if (mask & (1u32 << i)) != 0 {
-                    *slot = i64::from_be_bytes(inp[off..off + 8].try_into().ok()?);
-                    off += 8;
+                    if variable {
+                        *slot = Self::read_answer(inp, &mut off)?;
+                    } else {
+                        *slot = i64::from_be_bytes(inp.get(off..off + 8)?.try_into().ok()?);
+                        off += 8;
+                    }
                 }
             }
             return Some(Self {
@@ -839,14 +898,43 @@ impl OrbitPacket {
     }
 }
 
+// IEEE 802.3 reflected polynomial. Each successive table advances a
+// byte's contribution by another eight zero bits. Generated at compile
+// time so the packet path needs no initialization or mutable state.
+static CRC32: [[u32; 256]; 4] = {
+    let mut tables = [[0; 256]; 4];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut lane = 0;
+        while lane < 4 {
+            let mut bit = 0;
+            while bit < 8 {
+                crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+                bit += 1;
+            }
+            tables[lane][i] = crc;
+            lane += 1;
+        }
+        i += 1;
+    }
+    tables
+};
+
 /// IEEE 802.3 CRC-32 over the fixed header prefix and payload bytes.
 fn crc32_packet(hdr: &[u8], payload: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in hdr.iter().chain(payload.iter()) {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320u32 & mask);
+    let mut crc = u32::MAX;
+    for bytes in [hdr, payload] {
+        let mut words = bytes.chunks_exact(4);
+        for word in &mut words {
+            let [a, b, c, d] = (crc ^ u32::from_le_bytes(word.try_into().unwrap())).to_le_bytes();
+            crc = CRC32[3][a as usize]
+                ^ CRC32[2][b as usize]
+                ^ CRC32[1][c as usize]
+                ^ CRC32[0][d as usize];
+        }
+        for &byte in words.remainder() {
+            crc = (crc >> 8) ^ CRC32[0][(crc as u8 ^ byte) as usize];
         }
     }
     !crc
@@ -855,6 +943,14 @@ fn crc32_packet(hdr: &[u8], payload: &[u8]) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crc32_matches_ieee_across_header_and_payload_boundaries() {
+        let check = b"123456789";
+        for split in 0..=check.len() {
+            assert_eq!(crc32_packet(&check[..split], &check[split..]), 0xcbf4_3926);
+        }
+    }
 
     #[test]
     fn packet_round_trip_and_crc_tamper_rejection() {
@@ -1020,5 +1116,51 @@ mod tests {
         assert_eq!(len, 38 + 6 * 8); // 86 bytes vs 236 bytes!
         let dec = HeartbeatPayload::decode(&buf[..len]).unwrap();
         assert_eq!(dec, hb);
+    }
+
+    #[test]
+    fn six_star_archive_fits_in_54_bytes() {
+        let mut hb = HeartbeatPayload {
+            star_mask: 63,
+            ..HeartbeatPayload::default()
+        };
+        hb.stars[..6].copy_from_slice(&[126865256, 22929900, 3585, 5977, 318, 1284]);
+        let mut buf = [0; 54];
+        assert_eq!(hb.encode_smallest(&mut buf), Some(buf.len()));
+        assert_eq!(HeartbeatPayload::decode(&buf), Some(hb));
+    }
+
+    #[test]
+    fn hbk2_sparse_signed_extremes_and_malformed_input() {
+        let mut hb = HeartbeatPayload::default();
+        for (i, v) in [
+            (0, 0),
+            (3, -1),
+            (5, 64),
+            (7, -65),
+            (11, i64::MIN),
+            (24, i64::MAX),
+        ] {
+            hb.star_mask |= 1 << i;
+            hb.stars[i] = v;
+        }
+        let mut buf = [0; 256];
+        let n = hb.encode_smallest(&mut buf).unwrap();
+        assert_eq!(n, 38 + 26);
+        assert_eq!(&buf[..4], b"HBK2");
+        assert_eq!(HeartbeatPayload::decode(&buf[..n]), Some(hb));
+        for cut in 0..n {
+            assert_eq!(HeartbeatPayload::decode(&buf[..cut]), None);
+            assert_eq!(hb.encode_smallest(&mut buf[..cut]), None);
+        }
+        buf[n - 1] = 2;
+        assert_eq!(HeartbeatPayload::decode(&buf), None);
+        buf[38..40].copy_from_slice(&[0x80, 0]);
+        assert_eq!(HeartbeatPayload::decode(&buf), None);
+        hb.star_mask = (1 << 25) - 1;
+        hb.stars.fill(i64::MIN);
+        let n = hb.encode_smallest(&mut buf).unwrap();
+        assert_eq!(&buf[..4], b"HBK1");
+        assert_eq!(HeartbeatPayload::decode(&buf[..n]), Some(hb));
     }
 }

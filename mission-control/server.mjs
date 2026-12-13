@@ -503,11 +503,21 @@ function sendSignedGuestbookWrite(name, msg) {
   udp.send(Buffer.concat([body, mac]), ALU_PORT, ALU_HOST);
 }
 
-// UDP socket receiving JSON telemetry + WWWB (Ring 2) + WWGB (Ring 3) ocean waves
+// UDP socket receiving JSON telemetry + WHP1 (Ring 0) + WWWB (Ring 2) + WWGB (Ring 3) ocean waves
 const udp = dgram.createSocket("udp4");
 udp.on("message", (msg) => {
   if (msg.length >= 4) {
     const tag = msg.subarray(0, 4).toString("ascii");
+    if (tag === "WHP1") {
+      // Compact heartbeat hop. Legacy reflectors and OTA waves still use JSON.
+      if (msg.length === 8 && msg[6] <= 1) {
+        handleTelemetryEvent({
+          event: "hop", ring_id: 0, kind: 0,
+          region_id: msg[4], next_region_id: msg[5], route_dir: msg[6], version: msg[7],
+        });
+      }
+      return;
+    }
     if (tag === "WWWB") {
       handleWebWaveDatagram(msg);
       return;

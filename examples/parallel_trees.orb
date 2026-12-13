@@ -1,0 +1,21 @@
+// orbit run examples/parallel_trees.orb --map-laps 1 --format ascii --input grid.txt
+// Each stripe independently packs its ASCII cells and counts the '#' bits.
+// Save the local count in the packet. Even a one-byte tail fits its own count.
+// Only the reduction passes a shared register from stripe to stripe.
+@reg reg phase: u8 = 0
+@reg reg total: u32 = 0
+@ocean ring grid: [u8; 262144]
+
+pass MAP when @reg.phase == 0 {
+    let shape = pack_bits('#');
+    bset(0, 16, sbit_count(0, shape >> 16));
+    if pkt.is_last { @reg.phase = 1; }
+}
+
+pass REDUCE when @reg.phase == 1 {
+    @reg.total += bget(0, 16);
+    if pkt.is_last {
+        @reg.phase = 255;
+        commit_star(1, @reg.total);
+    }
+}

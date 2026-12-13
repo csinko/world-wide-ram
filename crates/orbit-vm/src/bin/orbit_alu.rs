@@ -60,6 +60,31 @@ const CHAMBER_SLOTS: usize = 32;
 const CHAMBER_MISSING_TIMEOUT: Duration = Duration::from_secs(4);
 /// Freshness window for reporting live Ring 0 chambers in telemetry.
 const CHAMBER_ALIVE_WINDOW: Duration = Duration::from_secs(2);
+const PARITY_HOLD: Duration = Duration::from_secs(10);
+
+// Three reflector endpoints per provider, in eastbound order. Home stays
+// in the packet, so switching providers never changes the owning ALU.
+type ProviderRoutes = [[SocketAddrV4; 3]; 2];
+
+fn provider_routes(a: &str, b: &str) -> Option<ProviderRoutes> {
+    let parse = |s: &str| -> Option<[SocketAddrV4; 3]> {
+        s.split(',')
+            .map(|v| v.trim().parse().ok())
+            .collect::<Option<Vec<_>>>()?
+            .try_into()
+            .ok()
+    };
+    let routes = [parse(a)?, parse(b)?];
+    for (i, addr) in routes.iter().flatten().enumerate() {
+        if addr.port() == 0
+            || addr.ip().is_unspecified()
+            || routes.iter().flatten().take(i).any(|prev| prev == addr)
+        {
+            return None;
+        }
+    }
+    Some(routes)
+}
 
 #[derive(Default)]
 struct AluConfig {
@@ -68,6 +93,8 @@ struct AluConfig {
     tel_addr: Option<SocketAddrV4>,
     ota_secret: String,
     compact_wire: bool,
+    resilient: bool,
+    providers: Option<ProviderRoutes>,
     ring0_rs: Option<(usize, usize)>,
     ring3_rs: Option<(usize, usize)>,
     ring3_single_chamber: bool,
@@ -102,7 +129,23 @@ impl AluConfig {
 
         let socket_from_stdin = args.iter().any(|a| a == "--socket-from-stdin")
             || env::var("ORBIT_SOCKET_FROM_STDIN").is_ok_and(|v| v == "1");
-        let compact_wire = args.iter().any(|a| a == "--compact-wire")
+        let primary =
+            arg_val(&args, "--primary-hops").or_else(|| env::var("ORBIT_PRIMARY_HOPS").ok());
+        let secondary =
+            arg_val(&args, "--secondary-hops").or_else(|| env::var("ORBIT_SECONDARY_HOPS").ok());
+        let providers = match (primary, secondary) {
+            (None, None) => None,
+            (Some(a), Some(b)) => Some(
+                provider_routes(&a, &b)
+                    .expect("expected two disjoint lists of three IPv4:port reflectors"),
+            ),
+            _ => panic!("--primary-hops and --secondary-hops must be set together"),
+        };
+        let resilient = providers.is_some()
+            || args.iter().any(|a| a == "--resilient")
+            || env::var("ORBIT_RESILIENT").is_ok_and(|v| v == "1");
+        let compact_wire = resilient
+            || args.iter().any(|a| a == "--compact-wire")
             || env::var("ORBIT_COMPACT_WIRE").is_ok_and(|v| v == "1");
         let ring0_rs = arg_val(&args, "--ring0-rs")
             .or_else(|| env::var("ORBIT_RING0_RS").ok())
@@ -119,6 +162,8 @@ impl AluConfig {
             tel_addr: tel_str.parse().ok(),
             ota_secret,
             compact_wire,
+            resilient,
+            providers,
             ring0_rs,
             ring3_rs,
             ring3_single_chamber,
@@ -240,6 +285,7 @@ impl Default for ChamberWatch {
 struct AluRuntime {
     slots: Box<[TransientStripe]>,
     pending_real_heals: [u64; 2],
+    parity_until: [Option<Instant>; 4],
     kill_notice_pending: u32,
     transient_star_handoff: Option<(u8, i64, Instant)>,
     last_confirmed_star_mask: u32,
@@ -272,6 +318,7 @@ impl AluRuntime {
         Self {
             slots,
             pending_real_heals: [0, 0],
+            parity_until: [None; 4],
             kill_notice_pending: 1,
             transient_star_handoff: None,
             last_confirmed_star_mask: 0,
@@ -301,10 +348,31 @@ struct ExpiredStripeInfo {
 }
 
 impl AluRuntime {
+    fn parity(&self, cfg: &AluConfig, ring: u16, k: usize, baseline: usize) -> usize {
+        if cfg.resilient && self.parity_until[ring as usize].is_some_and(|end| self.now < end) {
+            (baseline + 1)
+                .min(MAX_RS_PARITY_SHARDS)
+                .min(DEFAULT_TOTAL_SHARDS - k)
+        } else {
+            baseline
+        }
+    }
+
     fn finalize_slot(&mut self, slot_i: usize) -> Option<ExpiredStripeInfo> {
         let mut expired = None;
         let slot = &self.slots[slot_i];
         if slot.active {
+            // Wait for the full straggler window. A parity shard beating
+            // a data shard to Home does not by itself indicate packet loss.
+            if matches!(
+                slot.ring_id,
+                RING_HEARTBEAT | RING_WEB_CONTENT | RING_GUESTBOOK
+            ) && self.now.saturating_duration_since(slot.first_seen) >= COMPLETED_STRIPE_TIMEOUT
+                && slot.received_mask.count_ones()
+                    < u32::from(slot.template.data_shards) + u32::from(slot.template.parity_shards)
+            {
+                self.parity_until[slot.ring_id as usize] = Some(self.now + PARITY_HOLD);
+            }
             if slot.ring_id == RING_HEARTBEAT && slot.completed && slot.reconstructed {
                 let data_mask = (1u8 << slot.data_shards) - 1;
                 let missing_data = (data_mask & !slot.received_mask).count_ones() as u64;
@@ -547,6 +615,7 @@ impl AluRuntime {
         slot.epoch = pkt.epoch;
         slot.first_seen = now;
         slot.template = *pkt;
+        slot.template.payload.fill(0); // metadata only, including completed tombstones
         pick
     }
 
@@ -1028,6 +1097,70 @@ fn reflectors_support_orb2(pkt: &OrbitPacket) -> bool {
     seen_reflector
 }
 
+/// Give chamber B a second circuit through the three reflectors before
+/// returning to Home. No timer, retained payload or new wire flag. Normalize
+/// a returning long route first, including when B has to regenerate A.
+fn chamber_route(cfg: &AluConfig, pkt: &mut OrbitPacket) {
+    if !cfg.resilient || pkt.hops[0].region_id != 0 || !matches!(pkt.hop_count, 4 | 7) {
+        return;
+    }
+    let endpoint = |h: &RouteHop| SocketAddrV4::new(Ipv4Addr::from(h.ipv4), h.port);
+    if pkt.hop_count == 7
+        && !pkt.hops[1..4]
+            .iter()
+            .zip(&pkt.hops[4..7])
+            .all(|(a, b)| a.region_id == b.region_id && endpoint(a) == endpoint(b))
+    {
+        return;
+    }
+    if pkt.hops[1..4].iter().any(|h| h.region_id == 0) {
+        return;
+    }
+    if pkt.route_dir == 1 {
+        pkt.hops[1..4].reverse();
+        pkt.route_dir = 0;
+    }
+    let b = (pkt.stripe_id & CHAMBER_BIT != 0) as usize;
+    if let Some(routes) = cfg.providers {
+        // Respect a signed splice to a new itinerary outside the configured pair.
+        if routes.iter().any(|route| {
+            pkt.hops[1..4]
+                .iter()
+                .map(endpoint)
+                .eq(route.iter().copied())
+        }) {
+            for (hop, dst) in pkt.hops[1..4].iter_mut().zip(routes[b]) {
+                if endpoint(hop) != dst {
+                    *hop = RouteHop::new(dst.ip().octets(), dst.port(), hop.region_id);
+                    pkt.compact = false; // negotiate ORB2 on this provider first
+                }
+            }
+        }
+    }
+    if b == 1 {
+        pkt.hops.copy_within(1..4, 4);
+        pkt.hop_count = 7;
+    } else {
+        pkt.hops[4..].fill(RouteHop::default());
+        pkt.hop_count = 4;
+    }
+}
+
+fn persistent_route(cfg: &AluConfig, rt: &AluRuntime, pkt: &mut OrbitPacket) {
+    if let Some((ring, count, hops, _)) = rt.pending_route_splice {
+        if ring == pkt.ring_id {
+            pkt.hop_count = count;
+            pkt.hops = hops;
+            pkt.route_dir = 0;
+            pkt.compact = false;
+        }
+    }
+    chamber_route(cfg, pkt);
+    if cfg.compact_wire && reflectors_support_orb2(pkt) {
+        pkt.compact = true;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn process_web_stripe(
     sock: &UdpSocket,
@@ -1059,9 +1192,12 @@ fn process_web_stripe(
     let now = now_ms();
     let lap = tmpl.lap + 1;
     let mut out_tmpl = *tmpl;
-    if cfg.compact_wire && reflectors_support_orb2(&out_tmpl) {
-        out_tmpl.compact = true;
-    }
+    persistent_route(cfg, rt, &mut out_tmpl);
+    let m = if cfg.resilient && k == 4 && m > 0 {
+        rt.parity(cfg, RING_WEB_CONTENT, k, 1)
+    } else {
+        m
+    };
     retransmit_rs_stripe(sock, rt.epoch, &out_tmpl, stripe_buf, k, m, now, tx_buf);
     maybe_replenish_twin(
         sock, cfg, rt, &out_tmpl, stripe_buf, k, m, now, false, tx_buf,
@@ -1119,7 +1255,9 @@ fn process_guestbook_stripe(
         }
     }
 
-    let (out_k, out_m) = cfg.ring3_rs.unwrap_or((k, m));
+    let (out_k, out_m) = cfg
+        .ring3_rs
+        .unwrap_or(if cfg.resilient { (1, 1) } else { (k, m) });
     let used_len = if cfg.compact_wire {
         let Some(n) = gb.encode_compact(stripe_buf) else {
             return;
@@ -1147,16 +1285,8 @@ fn process_guestbook_stripe(
     let now = now_ms();
     let mut out_tmpl = *tmpl;
     out_tmpl.payload_len = shard_len as u16;
-    if cfg.compact_wire && reflectors_support_orb2(&out_tmpl) {
-        out_tmpl.compact = true;
-    }
-    if let Some((target_ring, hc, new_hops, _)) = rt.pending_route_splice {
-        if target_ring == tmpl.ring_id {
-            out_tmpl.hop_count = hc;
-            out_tmpl.hops = new_hops;
-            out_tmpl.route_dir = 0;
-        }
-    }
+    persistent_route(cfg, rt, &mut out_tmpl);
+    let out_m = rt.parity(cfg, RING_GUESTBOOK, out_k, out_m);
     retransmit_rs_stripe(
         sock, rt.epoch, &out_tmpl, stripe_buf, out_k, out_m, now, tx_buf,
     );
@@ -1198,7 +1328,8 @@ fn process_heartbeat_stripe(
     start: Instant,
     tx_buf: &mut [u8; 2048],
 ) {
-    let Some(mut hb) = HeartbeatPayload::decode(stripe_buf) else {
+    let available = (k * tmpl.payload_len as usize).min(stripe_buf.len());
+    let Some(mut hb) = HeartbeatPayload::decode(&stripe_buf[..available]) else {
         return;
     };
 
@@ -1220,9 +1351,16 @@ fn process_heartbeat_stripe(
         }
     }
     rt.last_confirmed_star_mask = hb.star_mask;
-    let (out_k, out_m) = cfg.ring0_rs.unwrap_or((k, m));
+    let (out_k, out_m) = cfg
+        .ring0_rs
+        .unwrap_or(if cfg.resilient { (1, 2) } else { (k, m) });
     let used_len = if cfg.compact_wire {
-        let Some(n) = hb.encode_compact(stripe_buf) else {
+        let encoded = if cfg.resilient {
+            hb.encode_smallest(stripe_buf)
+        } else {
+            hb.encode_compact(stripe_buf)
+        };
+        let Some(n) = encoded else {
             return;
         };
         stripe_buf[n..].fill(0);
@@ -1250,17 +1388,8 @@ fn process_heartbeat_stripe(
 
     let mut out_tmpl = *tmpl;
     out_tmpl.payload_len = shard_len as u16;
-    if cfg.compact_wire && reflectors_support_orb2(&out_tmpl) {
-        out_tmpl.compact = true;
-    }
-    if let Some((target_ring, hc, new_hops, _)) = rt.pending_route_splice {
-        if target_ring == tmpl.ring_id {
-            out_tmpl.hop_count = hc;
-            out_tmpl.hops = new_hops;
-            out_tmpl.route_dir = 0;
-        }
-    }
-
+    persistent_route(cfg, rt, &mut out_tmpl);
+    let out_m = rt.parity(cfg, RING_HEARTBEAT, out_k, out_m);
     retransmit_rs_stripe(
         sock, rt.epoch, &out_tmpl, stripe_buf, out_k, out_m, now, tx_buf,
     );
@@ -1353,7 +1482,9 @@ fn process_workspace_stripe(
     // the carry cache, which holds either this process's own last output or a header adopted from a
     // passing chunk. Chunk 0 on sweep 0 starts from the init registers in its own header. Anything
     // else does not run: never guess an input.
-    let carry_regs = if total_chunks > 1 {
+    // A mapper can run as soon as its own shards arrive, even when
+    // predecessors are parked or lost. Reduction still needs every stripe.
+    let carry_regs = if total_chunks > 1 && !tag.mapping() {
         let due = tag.due_step();
         let carry = rt.carry_get(ring, tag.prog);
         if due == 0 {
@@ -1395,6 +1526,12 @@ fn process_workspace_stripe(
     };
 
     let Some(step) = execute_workspace_stripe(stripe_buf, carry_regs.as_ref()) else {
+        if tag.mapping() {
+            eprintln!(
+                "[orbit-alu] rejected invalid map pass on ring {ring}, stripe {}",
+                tag.chunk_idx
+            );
+        }
         return;
     };
 
@@ -1441,7 +1578,7 @@ fn process_workspace_stripe(
         );
     }
 
-    if total_chunks > 1 {
+    if total_chunks > 1 && tag.feeds_chain() {
         rt.carry_put(ring, tag.prog, tag.due_step() + 1, step.regs, now_i);
     }
 
@@ -1548,6 +1685,7 @@ fn maybe_replenish_twin(
     };
     let mut twin = *tmpl;
     twin.stripe_id = (tmpl.stripe_id & !CHAMBER_BIT) | ((missing_chamber as u32) << 15);
+    chamber_route(cfg, &mut twin);
     emit_rs_stripe(sock, rt.epoch, &twin, stripe_buf, k, m, now, 1, tx_buf);
     eprintln!(
         "[orbit-alu] replenished missing Ring {} chamber {} (stripe={}) via short fiber delay loop",
@@ -1970,6 +2108,7 @@ mod kill_tests {
         /// Lose these packets on their way to Home, once Home has handled `drop_after` arrivals.
         drops: HashSet<PktId>,
         drop_after: usize,
+        home_blackout: std::ops::Range<u64>,
     }
 
     impl Sim {
@@ -2010,6 +2149,7 @@ mod kill_tests {
                 out: Outcome::default(),
                 drops: HashSet::new(),
                 drop_after: 0,
+                home_blackout: 0..0,
             }
         }
 
@@ -2076,7 +2216,7 @@ mod kill_tests {
             let len = hb.encode(&mut stripe);
             self.inject(RING_HEARTBEAT, 0, &stripe, len);
             self.now_us += 150_000;
-            self.inject(RING_HEARTBEAT, 1, &stripe, len);
+            self.inject(RING_HEARTBEAT, CHAMBER_BIT, &stripe, len);
         }
 
         fn inject_program(&mut self, p: &Program) {
@@ -2124,6 +2264,10 @@ mod kill_tests {
                     let mut buf = [0u8; 2048];
                     let n = pkt.encode(&mut buf).unwrap();
                     self.push(t + us, next.region_id, buf[..n].to_vec());
+                    continue;
+                }
+                if self.home_blackout.contains(&t) {
+                    self.out.dropped += 1;
                     continue;
                 }
                 let id: PktId = (
@@ -2193,6 +2337,137 @@ mod kill_tests {
         }
     }
 
+    #[test]
+    fn home_blackout_sweep() {
+        // Sweep the start phase over ~two ordinary laps, with seeded leg jitter.
+        for ms in [100, 340, 500, 1000] {
+            let mut live = [0; 2];
+            for (mode, count) in live.iter_mut().enumerate() {
+                for phase in 0..16 {
+                    let mut sim = Sim::new(123);
+                    sim.cfg.compact_wire = true;
+                    sim.cfg.ring0_rs = Some((1, 2));
+                    sim.cfg.resilient = mode == 1;
+                    let start = 2_000_000 + phase * 40_000;
+                    let end = start + ms * 1000;
+                    sim.home_blackout = start..end;
+                    sim.ignite();
+                    sim.run_until(end + 1_500_000, &[]);
+                    if sim.out.last_tx_us.values().any(|&t| t > end + 700_000) {
+                        *count += 1;
+                    }
+                }
+            }
+            eprintln!(
+                "Home blackout {ms} ms, surviving phases / 16: normal {}, resilient {}",
+                live[0], live[1]
+            );
+            match ms {
+                100 => assert_eq!(live, [16, 16]),
+                340 | 500 => assert!(live[0] == 0 && live[1] > 0),
+                1000 => assert_eq!(live, [0, 0]),
+                _ => unreachable!(),
+            }
+        }
+    }
+
+    #[test]
+    fn provider_failover_normalizes_the_returning_route() {
+        let a = "127.0.0.1:9101,127.0.0.1:9102,127.0.0.1:9103";
+        let b = "127.0.0.1:9201,127.0.0.1:9202,127.0.0.1:9203";
+        assert!(provider_routes(a, a).is_none());
+        let cfg = AluConfig {
+            resilient: true,
+            compact_wire: true,
+            providers: Some(provider_routes(a, b).unwrap()),
+            ..AluConfig::default()
+        };
+        let mut p = OrbitPacket {
+            stripe_id: CHAMBER_BIT,
+            compact: true,
+            ..OrbitPacket::default()
+        };
+        p.set_route(
+            &[9000, 9101, 9102, 9103]
+                .map(|port| RouteHop::new([127, 0, 0, 1], port, (port % 100) as u8)),
+        );
+        chamber_route(&cfg, &mut p);
+        assert!(!p.compact);
+        assert_eq!(p.hop_count, 7);
+        assert_eq!(p.hops[1].port, 9201);
+        assert_eq!(&p.hops[1..4], &p.hops[4..7]);
+        let east = p;
+        p.hops[1..7].reverse();
+        p.route_dir = 1;
+        chamber_route(&cfg, &mut p);
+        assert_eq!(p, east);
+        p.stripe_id = 0;
+        chamber_route(&cfg, &mut p);
+        p.park = 1;
+        assert_eq!(p.full_route_len(), 4);
+        assert_eq!(p.hops[1].port, 9101);
+    }
+
+    #[test]
+    fn parity_boost_requires_confirmed_loss_and_decays() {
+        let mut rt = AluRuntime::with_epoch(1);
+        let cfg = AluConfig {
+            resilient: true,
+            ..AluConfig::default()
+        };
+        for (lap, mask) in [(1, 0b111), (2, 0b101)] {
+            let now = rt.now;
+            let pkt = OrbitPacket {
+                data_shards: 1,
+                parity_shards: 2,
+                lap,
+                ..OrbitPacket::default()
+            };
+            let i = rt.find_or_allocate_slot(&pkt, now);
+            rt.slots[i].completed = true;
+            rt.slots[i].received_mask = mask;
+            rt.expire_transient_state(now + COMPLETED_STRIPE_TIMEOUT);
+            assert_eq!(rt.parity(&cfg, 0, 1, 2), 2);
+            rt.expire_transient_state(now + COMPLETED_STRIPE_TIMEOUT + Duration::from_millis(1));
+            assert_eq!(rt.parity(&cfg, 0, 1, 2), if lap == 1 { 2 } else { 3 });
+        }
+        assert_eq!(rt.parity(&cfg, 0, 1, 4), 4);
+        assert_eq!(rt.parity(&cfg, 2, 4, 1), 1);
+        rt.expire_transient_state(rt.now + PARITY_HOLD);
+        assert_eq!(rt.parity(&cfg, 0, 1, 2), 2);
+    }
+
+    #[test]
+    fn independent_maps_reduce_in_order_after_restart() {
+        let (img, _) =
+            compile_source(include_str!("../../../../examples/parallel_trees.orb")).unwrap();
+        let mut sim = Sim::new(42);
+        for i in (0..3).rev() {
+            let mut stripe = [0; DEFAULT_STRIPE_LEN];
+            let used = orbit_vm::pack_workspace_stripe_typed(
+                &mut stripe,
+                i,
+                3,
+                &img.init_regs,
+                &img.code,
+                &vec![35; 1 + i as usize * 150],
+                None,
+                77,
+                orbit_vm::ElemEncoding::U8,
+            );
+            stripe[8] = 1;
+            sim.inject(WS_RING, i as u32, &stripe, used);
+            sim.now_us += 25_000;
+        }
+        sim.run_until(420_000, &[]);
+        assert_eq!(sim.out.parked_tx, 0);
+        assert_eq!(sim.out.last_tx_us.len(), 3);
+        assert!(sim.out.stars.is_empty());
+        sim.kill();
+        sim.run_until(10 * LAP_US, &[]);
+        assert_eq!(sim.out.stars, HashSet::from([(1, 453)]));
+    }
+
     /// Ignite, inject `p`, run long enough for the answer plus a few laps; return the outcome.
     fn run(p: &Program, kills: &[Kill], seed: u64) -> Outcome {
         run_with_drops(p, kills, seed, &HashSet::new(), 0)
@@ -2237,7 +2512,7 @@ mod kill_tests {
             "{what}: no answer (stripe lost?) {o:?}"
         );
         let end = o.last_tx_us.values().copied().max().unwrap_or(0);
-        for chamber in [0u32, 1] {
+        for chamber in [0u32, CHAMBER_BIT] {
             let last = o
                 .last_tx_us
                 .get(&(RING_HEARTBEAT, chamber))

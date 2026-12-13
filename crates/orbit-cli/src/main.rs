@@ -59,10 +59,14 @@ fn print_usage() {
     eprintln!("usage: orbit <command> [args]   (see man/orbit.1)");
     eprintln!("  check <file.orb>");
     eprintln!("  compile <file.orb> [-o out.orbc]");
-    eprintln!("  run <file.orb> --input <file.txt> [--format ints|ascii] [--max-laps N]");
+    eprintln!(
+        "  run <file.orb> --input <file.txt> [--format ints|ascii] [--max-laps N] [--map-laps N]"
+    );
     eprintln!("  ignite [--home ip:port] [--hops id@ip:port,...]");
     eprintln!("  publish-web [--html path] [--rfc path] [--man path]");
-    eprintln!("  inject <file.orb> --input <file.txt> [--format ints|ascii] [--ring id]");
+    eprintln!(
+        "  inject <file.orb> --input <file.txt> [--format ints|ascii] [--ring id] [--map-laps N]"
+    );
     eprintln!("  deploy-wave <version> [--secret key]");
     eprintln!("  hibernate [--via ip:port] [--secret key]");
     eprintln!("  wake [--via ip:port] [--home ip:port] [--secret key]");
@@ -159,6 +163,18 @@ fn cmd_compile(args: &[String]) {
     }
 }
 
+fn map_laps(args: &[String]) -> u8 {
+    if !args.iter().any(|a| a == "--map-laps") {
+        return 0;
+    }
+    arg_val(args, "--map-laps")
+        .and_then(|n| n.parse().ok())
+        .unwrap_or_else(|| {
+            eprintln!("--map-laps requires an integer between 0 and 255");
+            process::exit(1);
+        })
+}
+
 fn cmd_run(args: &[String]) {
     let Some(orb_path) = args.first() else {
         eprintln!("usage: orbit run <file.orb> --input <file.txt> [--format ints|ascii]");
@@ -195,12 +211,29 @@ fn cmd_run(args: &[String]) {
     };
 
     let total_chunks = chunks.len();
+    let maps = usize::from(map_laps(args));
+    let mut private = vec![img.init_regs; if maps > 0 { total_chunks } else { 0 }];
     let mut regs = img.init_regs;
     let mut total_steps = 0usize;
 
     for lap in 1..=max_laps {
         for (idx, chunk) in chunks.iter_mut().enumerate() {
+            if lap <= maps {
+                regs = private[idx];
+            }
             let outcome = execute_chunk_typed(&img.code, &mut regs, chunk, idx, total_chunks, enc);
+            if lap <= maps {
+                if outcome.committed_star.is_some()
+                    || regs[0] >= 254
+                    || outcome.steps == orbit_vm::MAX_STEPS
+                {
+                    eprintln!(
+                        "orbit: mapper halted or attempted to commit at lap {lap}, chunk {idx}"
+                    );
+                    process::exit(1);
+                }
+                private[idx] = regs;
+            }
             total_steps += outcome.steps;
             if let Some((day, val)) = outcome.committed_star {
                 println!(
@@ -520,6 +553,7 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
         elems.chunks(chunk_cap).collect()
     };
 
+    let maps = map_laps(args);
     let total_chunks = chunks.len() as u16;
     let now = now_ms();
     // Program instance id: the ALU only chains registers between chunks of the same instance.
@@ -541,6 +575,7 @@ fn cmd_inject(args: &[String], dotenv: &DotEnv) {
             prog,
             enc,
         );
+        stripe[8] = maps; // high byte of workspace flags
         if trace::enabled() {
             let elems: Vec<String> = chunk
                 .iter()

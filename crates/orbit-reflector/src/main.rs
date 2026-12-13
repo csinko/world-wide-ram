@@ -18,6 +18,20 @@ const CONTROL_WINDOW: Duration = Duration::from_millis(1600);
 const WATCHDOG_TIMEOUT: Duration = Duration::from_secs(2);
 const WATCHDOG_HEALTHY_PACKETS: u32 = 3;
 
+// Supplied only by the Digital Twin. All simulated reflectors share one
+// absolute window, regardless of the order their processes start in.
+#[derive(Clone, Copy)]
+struct Blackout {
+    home_only: bool,
+    start: u64,
+    end: u64,
+}
+impl Blackout {
+    fn contains(self, at: u64, home_leg: bool) -> bool {
+        (!self.home_only || home_leg) && (self.start..self.end).contains(&at)
+    }
+}
+
 struct ReflectorConfig {
     bind_addr: String,
     region_name: String,
@@ -28,6 +42,7 @@ struct ReflectorConfig {
     sim_west_offset_ms: u64,
     sim_jitter_ms: u64,
     sim_loss_bps: u32,
+    blackout: Option<Blackout>,
 }
 
 impl ReflectorConfig {
@@ -66,7 +81,17 @@ impl ReflectorConfig {
             .and_then(|s| s.parse().ok())
             .unwrap_or(0);
 
+        let blackout = arg_val(&args, "--sim-blackout").map(|spec| {
+            assert!(sim_delay_ms > 0, "blackouts require simulated delays");
+            let mut fields = spec.split(',');
+            Blackout {
+                home_only: fields.next() == Some("home"),
+                start: fields.next().unwrap().parse().unwrap(),
+                end: fields.next().unwrap().parse().unwrap(),
+            }
+        });
         Self {
+            blackout,
             bind_addr,
             region_name,
             region_id,
@@ -248,6 +273,13 @@ fn main() {
             continue;
         };
 
+        if cfg
+            .blackout
+            .is_some_and(|b| b.contains(now_ms(), pkt.hop_idx == 1 && pkt.hops[0].region_id == 0))
+        {
+            trace_rx(&sock, &cfg, &pkt, "blackout", None, 0);
+            continue;
+        }
         if pkt.kind == PacketKind::Control {
             handle_control(&sock, &cfg, &mut st, &pkt, t_in);
             continue;
@@ -480,8 +512,12 @@ fn forward_packet(
             Some(next_hop.region_id),
             delay.as_micros() as u64,
         );
+        let blackout = cfg.blackout;
         std::thread::spawn(move || {
             std::thread::sleep(delay);
+            if blackout.is_some_and(|b| b.contains(now_ms(), next_hop.region_id == 0)) {
+                return;
+            }
             let _ = sock_clone.send_to(&payload_copy, dst);
         });
     } else {
@@ -490,7 +526,20 @@ fn forward_packet(
     }
 
     st.forwarded += 1;
-    if (pkt.ring_id == RING_HEARTBEAT && pkt.shard_idx == 0) || pkt.kind == PacketKind::OtaWave {
+    let heartbeat_hop = pkt.ring_id == RING_HEARTBEAT && pkt.shard_idx == 0;
+    if heartbeat_hop && pkt.compact && pkt.kind == PacketKind::Heartbeat {
+        // WHP1 carries just the Ring 0 pulse fields Mission Control consumes.
+        // No JSON allocation, wall-clock read or region name on the hot path.
+        if let Some(addr) = cfg.tel_addr {
+            let mut frame = [0; 8];
+            frame[..4].copy_from_slice(b"WHP1");
+            frame[4] = cfg.region_id;
+            frame[5] = next_hop.region_id;
+            frame[6] = pkt.route_dir;
+            frame[7] = st.active_version;
+            let _ = sock.send_to(&frame, addr);
+        }
+    } else if heartbeat_hop || pkt.kind == PacketKind::OtaWave {
         emit_telemetry(
             sock,
             cfg.tel_addr,

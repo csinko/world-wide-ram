@@ -119,7 +119,7 @@ pub fn max_elems_per_stripe(code_len: usize, enc: ElemEncoding) -> usize {
 ///  2..4    total_chunks     (u16 BE)
 ///  4..6    elem_count       (u16 BE)
 ///  6..8    code_len         (u16 BE)
-///  8..10   flags            (u16 BE: bit0 = active, bit1 = star_pending, bits2..4 = ElemEncoding)
+///  8..10   flags            (u16 BE: bit0 = active, bit1 = star_pending, bits2..4 = ElemEncoding, high byte = map laps)
 ///  10      pending_star_day (u8)
 ///  11..19  pending_star_val (i64 BE)
 ///  19..35  @reg registers   (16 bytes inline: this chunk's output from its last pass)
@@ -129,7 +129,7 @@ pub fn max_elems_per_stripe(code_len: usize, enc: ElemEncoding) -> usize {
 ///  ..end   elem_count x packed payload elements (1/2/4/8 bytes each per ElemEncoding)
 /// ```
 ///
-/// `sweep` makes the register chain exactly-once across SIGKILLs: execution step
+/// `sweep` makes the register chain exactly-once across SIGKILLs: an ordered step
 /// `t = sweep * total_chunks + chunk_idx` may only run with the registers produced by step `t - 1`
 /// (see [`WorkspaceTag`]). The ALU never guesses an input from a stale header.
 pub const WORKSPACE_HDR_LEN: usize = 43;
@@ -140,6 +140,7 @@ pub struct WorkspaceTag {
     pub chunk_idx: u16,
     pub total_chunks: u16,
     pub sweep: u32,
+    pub map_laps: u8,
     pub prog: u32,
 }
 
@@ -152,8 +153,19 @@ impl WorkspaceTag {
             chunk_idx: u16::from_be_bytes([stripe_buf[0], stripe_buf[1]]),
             total_chunks: u16::from_be_bytes([stripe_buf[2], stripe_buf[3]]),
             sweep: u32::from_be_bytes(stripe_buf[35..39].try_into().unwrap()),
+            map_laps: stripe_buf[8],
             prog: u32::from_be_bytes(stripe_buf[39..43].try_into().unwrap()),
         })
+    }
+
+    /// Each mapper owns its packet and inline registers. Only the last
+    /// stripe on the final map sweep feeds the ordered reduction chain.
+    pub fn mapping(self) -> bool {
+        self.sweep < u32::from(self.map_laps)
+    }
+
+    pub fn feeds_chain(self) -> bool {
+        self.due_step() + 1 >= self.map_laps as u64 * self.total_chunks as u64
     }
 
     /// Global step index of this chunk's next execution.
@@ -164,7 +176,11 @@ impl WorkspaceTag {
     /// The step that the registers in this chunk's header feed (`None` if it never ran: the header
     /// then still holds the program's initial registers).
     pub fn header_feeds(&self) -> Option<u64> {
-        (self.sweep > 0).then(|| self.due_step() - self.total_chunks.max(1) as u64 + 1)
+        let previous = Self {
+            sweep: self.sweep.checked_sub(1)?,
+            ..*self
+        };
+        previous.feeds_chain().then(|| previous.due_step() + 1)
     }
 }
 
@@ -1795,7 +1811,7 @@ pub fn pack_workspace_stripe_typed(
 /// When `carry_regs` is `Some`, the incoming `@reg` state from the preceding chunk in a
 /// multi-chunk sweep overrides the stripe's inline copy prior to execution. The caller must pass the
 /// registers produced by step `due_step() - 1` (or `None` only for a single-chunk program or for chunk 0
-/// on sweep 0). Each execution increments the chunk's `sweep`.
+/// on sweep 0, or during independent map sweeps). Each execution increments the chunk's `sweep`.
 pub fn execute_workspace_stripe(
     stripe_buf: &mut [u8],
     carry_regs: Option<&[u8; 16]>,
@@ -1819,8 +1835,9 @@ pub fn execute_workspace_stripe(
         return None;
     }
 
+    let mapping = WorkspaceTag::read(stripe_buf)?.mapping();
     let mut regs = [0u8; 16];
-    if let Some(carried) = carry_regs {
+    if let Some(carried) = carry_regs.filter(|_| !mapping) {
         regs.copy_from_slice(carried);
     } else {
         regs.copy_from_slice(&stripe_buf[19..35]);
@@ -1844,6 +1861,11 @@ pub fn execute_workspace_stripe(
         enc,
     );
 
+    if mapping && (outcome.committed_star.is_some() || regs[0] >= 254 || outcome.steps == MAX_STEPS)
+    {
+        // A mapper may only publish its packet, never a partial answer.
+        return None;
+    }
     stripe_buf[19..35].copy_from_slice(&regs);
     let sweep = u32::from_be_bytes(stripe_buf[35..39].try_into().unwrap()).wrapping_add(1);
     stripe_buf[35..39].copy_from_slice(&sweep.to_be_bytes());
@@ -1943,6 +1965,7 @@ mod tests {
             chunk_idx,
             total_chunks: 3,
             sweep,
+            map_laps: 0,
             prog: 1,
         };
         assert_eq!(t(0, 0).due_step(), 0);
@@ -1953,6 +1976,25 @@ mod tests {
         assert_eq!(t(0, 1).due_step(), 3);
         // Chunk 0 ran once (step 0): its header feeds step 1, not chunk 0's own next pass.
         assert_eq!(t(0, 1).header_feeds(), Some(1));
+        let mapped = |chunk_idx, sweep| WorkspaceTag {
+            map_laps: 2,
+            ..t(chunk_idx, sweep)
+        };
+        assert_eq!(mapped(2, 1).header_feeds(), None);
+        assert_eq!(mapped(0, 2).header_feeds(), None);
+        assert_eq!(mapped(2, 2).header_feeds(), Some(6));
+        assert_eq!(mapped(0, 3).header_feeds(), Some(7));
+    }
+
+    #[test]
+    fn mapper_cannot_publish_partial_answer() {
+        let (img, _) = compile_source("pass BAD when true { commit_star(1, 99); }").unwrap();
+        let mut stripe = [0; 2048];
+        pack_workspace_stripe(&mut stripe, 0, 2, &img.init_regs, &img.code, &[1], None, 7);
+        stripe[8] = 1;
+        let before = stripe;
+        assert!(execute_workspace_stripe(&mut stripe, None).is_none());
+        assert_eq!(before, stripe);
     }
 
     #[test]

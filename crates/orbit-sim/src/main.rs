@@ -9,7 +9,7 @@ use std::env;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 struct ChildGuard(Vec<Child>);
 
@@ -42,10 +42,32 @@ fn arg_val(args: &[String], flag: &str) -> Option<String> {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    let dual = args.iter().any(|a| a == "--dual-provider");
+    let target = arg_val(&args, "--blackout-target").unwrap_or_else(|| "home".into());
+    if !matches!(target.as_str(), "home" | "primary" | "secondary" | "all")
+        || (target == "secondary" && !dual)
+    {
+        panic!("--blackout-target requires home, primary, secondary (with --dual-provider) or all");
+    }
+    let blackout = arg_val(&args, "--blackout-ms").map(|ms| {
+        let duration: u64 = ms.parse().expect("invalid --blackout-ms");
+        assert!(duration > 0);
+        let offset: u64 = arg_val(&args, "--blackout-at-ms")
+            .unwrap_or_else(|| "5000".into())
+            .parse()
+            .expect("invalid --blackout-at-ms");
+        let start = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64
+            + offset;
+        eprintln!("[orbit-sim] {target} blackout at {start} UTC ms for {duration} ms");
+        (start, start + duration)
+    });
     let loss_bps: u32 = arg_val(&args, "--loss-bps")
         .or_else(|| env::var("ORBIT_LOSS_BPS").ok())
         .and_then(|s| s.parse().ok())
-        .unwrap_or(150);
+        .unwrap_or(if blackout.is_some() { 0 } else { 150 });
     let west_offset_ms: u64 = arg_val(&args, "--west-offset-ms")
         .or_else(|| env::var("ORBIT_SIM_WEST_OFFSET_MS").ok())
         .and_then(|s| s.parse().ok())
@@ -53,7 +75,7 @@ fn main() {
     let jitter_ms: u64 = arg_val(&args, "--jitter-ms")
         .or_else(|| env::var("ORBIT_SIM_JITTER_MS").ok())
         .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+        .unwrap_or(if blackout.is_some() { 0 } else { 1 });
     let telemetry = arg_val(&args, "--telemetry")
         .or_else(|| env::var("ORBIT_TELEMETRY").ok())
         .unwrap_or_else(|| "127.0.0.1:9900".to_string());
@@ -62,15 +84,35 @@ fn main() {
         .unwrap_or_else(|| "orbit-day0-dev-secret".to_string());
 
     let reflector_bin = find_reflector_bin();
-    let topology = [
+    let mut topology = vec![
         ("frankfurt", "1", "127.0.0.1:9101", "85"),
         ("tokyo", "2", "127.0.0.1:9102", "120"),
         ("sydney", "3", "127.0.0.1:9103", "110"),
     ];
 
+    if dual {
+        topology.extend([
+            ("frankfurt-b", "1", "127.0.0.1:9201", "85"),
+            ("tokyo-b", "2", "127.0.0.1:9202", "120"),
+            ("sydney-b", "3", "127.0.0.1:9203", "110"),
+        ]);
+        eprintln!("[orbit-sim] secondary path 9201 -> 9202 -> 9203");
+    }
     let mut guard = ChildGuard(Vec::with_capacity(topology.len()));
     for (name, id, bind, delay_ms) in topology {
-        let child = Command::new(&reflector_bin)
+        let mut cmd = Command::new(&reflector_bin);
+        if let Some((start, end)) = blackout {
+            let provider = if name.ends_with("-b") {
+                "secondary"
+            } else {
+                "primary"
+            };
+            if target == "home" || target == "all" || target == provider {
+                cmd.arg("--sim-blackout")
+                    .arg(format!("{target},{start},{end}"));
+            }
+        }
+        let child = cmd
             .args([
                 "--bind",
                 bind,
