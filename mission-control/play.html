@@ -1,9 +1,9 @@
 <!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>World Wide RAM - .orb Studio</title><style>
 body{background:#c0c0c0;color:#000;font:15px/1.35 Times,serif;margin:12px auto;max-width:940px;padding:0 12px 22px}
-a{color:#00e}a:visited{color:#551a8b}h1{margin:4px 0;font-size:25px}
-pre,tt,textarea,code,.f{font:12.5px/1.45 "Courier New",Courier,monospace;font-variant-numeric:tabular-nums}
-.row{display:flex;gap:10px;flex-wrap:wrap}.col{flex:1 1 420px;min-width:300px}
-.box,.crt{padding:7px;margin-bottom:8px}.box{background:#dfdfdf;border:2px outset #fff}
+a{color:#00e}a:visited{color:#551a8b}h1{margin:4px 0;font-size:min(5.6vw,25px)}
+pre,p tt,textarea,.f{font:12.5px/1.45 "Courier New",Courier,monospace}
+.row{display:flex;gap:10px;flex-wrap:wrap}.col{flex:1 1 420px;min-width:0}
+.box,.crt{padding:7px;margin-bottom:8px}.box{display:flex;gap:4px;flex-wrap:wrap;align-items:center;background:#dfdfdf;border:2px outset #fff}
 .crt{background:#001824;color:#b8e6e0;border:2px inset #fff}
 .hdr{display:flex;justify-content:space-between;align-items:center;color:#7ed9d0;margin-bottom:4px;font-size:12px}
 button,select,label{font:12px sans-serif;padding:2px 7px;background:#c0c0c0;border:2px outset #fff;cursor:pointer}
@@ -11,38 +11,38 @@ label{font:inherit;padding:0;background:0;border:0}
 button:active{border-style:inset}.kill{background:#a81818;color:#fff;font-weight:700}
 .edwrap{position:relative;height:360px;background:#001018;border:2px inset #fff;overflow:hidden}
 .gut,.ed{position:absolute;top:0;bottom:0;margin:0;box-sizing:border-box;white-space:pre;overflow:hidden}
-.gut{left:0;width:32px;padding:8px 4px 24px 0;text-align:right;color:#4a7c85;background:#001824;border-right:1px solid #1b4854;user-select:none}
+.gut{left:0;width:32px;padding:8px 4px 24px 0;text-align:right;color:#7ba7ac;background:#001824;border-right:1px solid #1b4854;user-select:none}
 .ed{left:32px;right:0;padding:8px 16px 24px 8px;border:0;tab-size:2;word-wrap:normal}
 #hi{pointer-events:none;color:#d8eceb}
-#src{background:transparent;color:transparent;caret-color:#fc3;resize:none;outline:none;overflow:auto}
-.kw{color:#3ef}.tr{color:#fc3}.ty{color:#6f9}.bi{color:#c9a6ff}.nm{color:#f96}.cm{color:#5e8d96}
+#src{background:transparent;color:transparent;caret-color:#fc3;resize:none;overflow:auto}
+.kw{color:#3ef}.tr{color:#fc3}.ty{color:#6f9}.bi{color:#c9a6ff}.nm{color:#f96}.cm{color:#7ba7ac}
 .el,.ac{display:inline-block;min-width:100%}.el{background:rgba(255,48,48,.3)}.ac{background:rgba(51,238,255,.18)}
 .err,.ok{padding:5px 7px;white-space:pre-wrap;font-size:12px}.err{background:#3a0000;color:#faa;border:1px solid #f44}.ok{background:#002618;color:#6f6;border:1px solid #2b8a5a}
 .rb{display:grid;grid-template-columns:repeat(16,1fr);gap:2px;margin:5px 0}
 .rc,.dis,.p,svg,.tlog{background:#000b10;border:1px solid #2b646e}
-.rc{text-align:center;padding:3px 0;font-size:11px;text-transform:uppercase}.rc.u{border-color:#3ef;color:#3ef}.rc.z{background:#083842;color:#fc3;font-weight:700}.rc.chg{background:#0c4d2b;border-color:#6f6;color:#fff;font-weight:700}
-.dis,.tlog{color:#9de0d8;padding:5px;max-height:82px;overflow:auto;margin:4px 0 0;font-size:11.5px;white-space:pre}
-.dis{display:none;max-height:140px}.p{display:inline-block;color:#6f6;padding:1px 6px;margin-right:4px;font-size:11.5px}
+.rc{text-align:center;padding:3px 0;font-size:min(3vw,11px);text-transform:uppercase}.rc.u{border-color:#3ef;color:#3ef}.rc.z{background:#083842;color:#fc3;font-weight:700}.rc.chg{background:#0c4d2b;border-color:#6f6;color:#fff;font-weight:700}
+.dis,.tlog{color:#9de0d8;padding:5px;max-height:82px;overflow:auto;margin:4px 0 0;font-size:12px;white-space:pre}
+.dis{display:none;max-height:140px}.p{display:inline-block;color:#6f6;padding:1px 6px;margin-right:4px;font-size:12px}
 .inp{width:100%;box-sizing:border-box;background:#001018;color:#d8eceb;border:2px inset #fff;padding:5px;resize:vertical}
-.ref{font-size:11.5px;color:#9de0d8;margin-top:5px}.ref b{color:#fc3}
-.lbl{font-size:11px;color:#7ed9d0}svg{display:block;width:100%}
+.ref{overflow-wrap:anywhere;font-size:12px;color:#9de0d8;margin-top:5px}.ref b{color:#fc3}
+.lbl{font-size:11px;color:#7ed9d0}svg{display:block;width:100%;box-sizing:border-box}
 </style></head><body>
 <p><tt>WORLD WIDE RAM | <a href="/">&larr; Live Observatory</a> | <a href="/RFC-0001.txt">RFC-0001</a> | <a href="/orbit.1">orbit(1)</a></tt></p><hr>
 <h1><tt>.orb</tt> Compiler &amp; Planetary Simulator</h1>
-<p>This entire IDE (compiler, checker, disassembler, 64-bit VM) orbits Earth in <b>Ring 2</b> (0 B disk). Watch stripes carry <tt>@reg</tt> across 4 continents and smash <b>KILL -9 ALU</b> mid-flight.</p>
+<p>This IDE orbits Earth in <b>Ring 2</b> (0 B disk). Try <b>KILL -9 ALU</b> mid-flight and watch <tt>@reg</tt> survive.</p>
 
 <div class=box>
   <b>Example:</b>
-  <select id=ps>
+  <select id=ps aria-label=Example>
     <option>1. Starter: 2-Lap Max &amp; Sum
     <option>2. AoC Day 1: Top-3 (@reg [u8; 12])
     <option>3. 2D u8 ASCII Grid
-    <option>4. In-Orbit Shell Sort
+    <option>4. In-Orbit Chunk Sort
     <option>5. Error: Local RAM (E009)
     <option>6. Error: @reg Overflow (E042)
   </select>
-  <b>Input:</b> <select id=fm><option>ints<option>ascii</select>
-  <b>Speed:</b> <select id=sp><option value=1800>Slow (1.8s)<option value=3500>Walk (3.5s)<option value=6000>Crawl (6s)<option value=333>Real (333ms)<option value=90>Fast (90ms)</select>
+  <b>Input:</b> <select id=fm aria-label=Format><option>ints<option>ascii</select>
+  <b>Speed:</b> <select id=sp aria-label=Speed><option value=1800>Slow (1.8s)<option value=3500>Walk (3.5s)<option value=6000>Crawl (6s)<option value=333>Real (333ms)<option value=90>Fast (90ms)</select>
   <button id=br><b>Run Orbit</b></button>
   <button id=bs>Step Lap</button>
   <button id=bx>Reset</button>
@@ -56,7 +56,7 @@ button:active{border-style:inset}.kill{background:#a81818;color:#fff;font-weight
       <div class=edwrap>
         <pre id=gut class="gut f"></pre>
         <pre id=hi class="ed f"></pre>
-        <textarea id=src class="ed f" spellcheck=false></textarea>
+        <textarea id=src aria-label=Source class="ed f" spellcheck=false></textarea>
       </div>
       <div class="ref f">
         <b>Tiers:</b> @reg (16 B) · @ocean ring (2 MB) | <b>Packet:</b> pkt[i], pkt.len, pkt.idx, pkt.is_last, pkt.total_chunks<br>
@@ -65,14 +65,14 @@ button:active{border-style:inset}.kill{background:#a81818;color:#fff;font-weight
     </div>
     <div class=crt>
       <div class="hdr f"><span>PUZZLE INPUT <span id=ii></span></span><span>(Ring 1 stripes)</span></div>
-      <textarea id=inp class="inp f" rows=3 spellcheck=false></textarea>
+      <textarea id=inp aria-label=Input class="inp f" rows=3 spellcheck=false></textarea>
     </div>
   </div>
 
   <div class=col>
     <div class=crt>
       <div class="hdr f"><span id=ss>ALU READY</span><b id=st style=color:#fc3></b></div>
-      <svg viewBox="0 0 420 128">
+      <svg viewBox="0 -4 420 136">
         <ellipse cx=210 cy=64 rx=170 ry=44 fill=none stroke=#356e78 stroke-dasharray=4 />
         <circle id=n0 cx=40 cy=64 r=8 fill=#fc3 />
         <g fill=#fff><circle id=n1 cx=210 cy=20 r=5 /><circle id=n2 cx=380 cy=64 r=5 /><circle id=n3 cx=210 cy=108 r=5 /></g>
@@ -346,7 +346,7 @@ if(R.document){
   const $=i=>document.getElementById(i),T=(i,v)=>$(i).textContent=v,Z=()=>new Uint8Array(16),
   esc=s=>s.replace(/[&<>]/g,c=>c=="&"?"&amp;":c=="<"?"&lt;":"&gt;"),
   P=[
-    ["ints","10 25 4 99 12 38 7 50 15 64",`// Starter: 2-lap pipeline using 16 B @reg (no local RAM!)
+    ["ints","10 25 4 99 12 38 7 50 15 64",`// Two laps using @reg
 @reg   reg phase: u8 = 0
 @reg   reg max_val: i32 = 0
 @reg   reg total: i64 = 0
@@ -429,7 +429,7 @@ pass COUNT_BATCH when @reg.phase == 1 {
     }
   }
 }`],
-    ["ascii","..#...#...\n.#..#...#.\n..#...##..\n#..#...#..",`// Packed 1-byte u8 @ocean grid (~1,900 bytes per stripe!)
+    ["ascii","..#...#...\n.#..#...#.\n..#...##..\n#..#...#..",`// Packed u8 grid
 @reg   reg phase: u8 = 0
 @reg   reg walls: u32 = 0
 @ocean ring grid: [u8; 19600]
@@ -447,7 +447,7 @@ pass COUNT_WALLS when @reg.phase == 0 {
     commit_star(2, @reg.walls);
   }
 }`],
-    ["ints","91 -4 42 7 108 15 63 2 999 -50",`// Watch the live chunk payload sort itself in flight!
+    ["ints","91 -4 42 7 108 15 63 2 999 -50",`// Sort each chunk in flight
 @reg   reg phase: u8 = 0
 @reg   reg best: i64 = -999999
 @ocean ring nums: [i64; 512]

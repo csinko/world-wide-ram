@@ -1,30 +1,70 @@
-<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><title>World Wide RAM</title><style>body{background:#c0c0c0;max-width:660px;margin:8px auto;padding:0 8px}pre{background:#001824;color:#6f6;border:2px inset #fff;padding:6px;overflow:auto}table{background:#dfdfdf;border-collapse:collapse;width:100%}td,th{border:1px solid #666;padding:3px}</style>
-<center><h1>World Wide <i>RAM</i></h1>0 B RAM · 0 B disk · Subsea fiber delay-line computer<br>
+<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content="width=device-width"><title>World Wide RAM</title><style>
+body{background:#c0c0c0;max-width:660px;margin:8px auto;padding:0 8px}
+h1{font-size:min(8vw,32px);margin:16px 0 8px}
+svg{width:2em;vertical-align:middle}h3{margin:1em 0 6px}
+center{line-height:1.4}
+pre{background:#001824;color:#6f6;border:2px inset #fff;padding:8px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere}
+#rt{display:flex;justify-content:space-between;position:relative;border-bottom:1px dotted;margin:0 1em .7em;padding-bottom:.6em;font-size:min(3vw,1em)}
+#dot{position:absolute;top:100%;margin:-.72em 0 0 -.5em}
+#chart{font-size:clamp(6px,2.75vw - 4.7px,1em)}
+#live,#lap{display:block;text-wrap:balance;white-space:normal}
+#range{font-size:min(3vw,1em)}
+form{display:flex;gap:5px;flex-wrap:wrap;align-items:center}
+#gm{flex:1;min-width:8em}
+input,button{padding:3px}
+table{background:#dfdfdf;border-collapse:collapse;width:100%}td,th{border:1px solid #666;padding:4px 6px;text-align:left}
+td{font:14px monospace}
+</style>
+<center><h1><svg viewBox="-50 -40 100 80" stroke="navy" fill="none">
+<circle r="35"/><ellipse rx="18" ry="35"/><ellipse rx="35" ry="13"/>
+<path d="M-35 0H35M0-35V35"/><ellipse rx="49" ry="11" transform="rotate(-30)" stroke="red" stroke-width="2"/>
+</svg> World Wide <i>RAM</i></h1>0 B RAM · 0 B disk · Subsea fiber delay-line computer<br>
 <a href=https://github.com/csinko/world-wide-ram>GitHub</a> ·
 <a href=https://github.com/csinko/world-wide-ram/blob/master/docs/RFC-0001.txt>RFC-0001</a> ·
 <a href=https://github.com/csinko/world-wide-ram/blob/master/man/orbit.1.txt>orbit(1)</a> ·
 <a href=https://github.com/csinko/world-wide-ram/blob/master/mission-control/play.html>.orb IDE</a></center><hr>
-<pre id=sc>Waiting for Ring 0...</pre>
+<pre id=sc><span id=rt>IOWA<span>FRANKFURT</span>TOKYO<span>SYDNEY</span>IOWA<span id=dot hidden>●</span></span>RTT [<span id=chart>...</span>] <span id=range></span><span id=live>Waiting for Ring 0...</span><span id=lap></span></pre>
 <h3>Ring 0 · Stars</h3><table><tr><th>ADDR<th>DAY<th>ANSWER<tbody id=st></table>
 <h3>Ring 3 · Guestbook</h3>
-<form id=gf><input id=gn maxlength=12 size=9 placeholder=Name required> <input id=gm maxlength=32 size=22 placeholder=Msg required> <button id=gb>Sign</button> <span id=gs></span></form>
+<form id=gf><input id=gn maxlength=12 size=9 placeholder=Name aria-label=Name required> <input id=gm maxlength=32 size=22 placeholder=Message aria-label=Message required> <button id=gb>Sign</button> </form><output id=gs></output>
 <pre id=sg style=background:#fff;color:#000>Waiting...</pre>
 <script>
-let S={},H=0,A=0,P=JSON.parse,E=new EventSource("/events");
-E.addEventListener("snapshot",e=>{
-let d=S=P(e.data),r="",m=d.starMask|1;
-for(let i=1;i<26;i++)if(m&1<<i-1)r+=`<tr><td>0x${i.toString(16).padStart(4,0)}<td>D${i+1>>1}P${2-i%2}<td>${(d.starsArr||[])[i-1]||0}`;
-st.innerHTML=r;
-sg.textContent=(d.guestbookEntries||[]).map(x=>`[#${x.lapSigned}] ${x.name}: ${x.msg}`).join("\n");
-});
-E.addEventListener("pulses",e=>{let l=P(e.data),p=l.at(-1);if(p){H=p.t=="hop"?p.f:0;A=performance.now()}});
-(function L(n){
-let d=S,p=d.alive?((H+Math.min((n-A)/(Math.max(250,d.rttMs||330)/4),1))%4)*14|0:0,
-h=d.rttHistory||[],q="",lo=1e9,hi=0,w=d.workspace||{};
-for(let[x]of h){if(x<lo)lo=x;if(x>hi)hi=x}
-for(let[x]of h)q+="▁▂▃▄▅▆▇█"[Math.min(7,(x-lo)/Math.max(1,hi-lo)*7.9|0)];
-sc.textContent=`IOWA          FRANKFURT     TOKYO         SYDNEY        IOWA\n${"·".repeat(p)}●${"·".repeat(55-p)}\nRTT [${q||"..."}] ${lo<1e9?lo+"/"+hi+"ms":""}\n${d.alive?"ALIVE":"WAIT"} | ${d.rttMs||0}ms | FIBER ${(d.photonDutyPct||0).toFixed(2)}% | HEALS ${d.eccHeals||0} | KILL-9 ${d.killsSurvived||0} | VIEW ${d.viewers||0}\nLAP #${d.lap||0} (${((d.lap||0)/3733).toFixed(2)} AU) | HITS ${d.visitorHits||0} | CH ${d.ring0ChambersAlive||0}/2 | R1 ${w.active?"#"+w.lap:"IDLE"}`;
-requestAnimationFrame(L);
-})(0);
-gf.onsubmit=async e=>{e.preventDefault();gb.disabled=1;let r=await fetch("/guestbook",{method:"POST",body:JSON.stringify({name:gn.value,msg:gm.value})}).catch(()=>{});gs.textContent=r&&r.ok?r.headers.get("X-WWRAM-Wait-Ms")+"ms":"err";if(r&&r.ok)gm.value="";gb.disabled=0};
+let E,t,P=JSON.parse;
+// Opening a visible tab always gives us a fresh snapshot.
+(document.onvisibilitychange=()=>{
+  E?.close();
+  if(document.hidden){E=null;return}
+  E=new EventSource("/events");
+  E.onerror=()=>{live.textContent="Reconnecting…";dot.hidden=true};
+  E.addEventListener("snapshot",e=>{
+    let d=P(e.data),r="",w=d.workspace,h=d.rttHistory.map(x=>x[0]),a=Math.min(...h),b=Math.max(...h);
+    dot.hidden=!d.alive;
+    t=d.rttMs;
+    chart.textContent=h.map(x=>"▁▂▃▄▅▆▇█"[(x-a)/(b-a||1)*7|0]).join("")||"...";
+    range.textContent=h.length?a+"/"+b+"ms":"";
+    live.textContent=`${d.alive?"ALIVE":"WAIT"} | ${t}ms | FIBER ${d.photonDutyPct.toFixed(2)}% | HEALS ${d.eccHeals} | KILL-9 ${d.killsSurvived} | VIEW ${d.viewers}`;
+    lap.textContent=`LAP #${d.lap} (${(d.lap/3733).toFixed(2)} AU) | HITS ${d.visitorHits} | CH ${d.ring0ChambersAlive}/2 | R1 ${w.active?"#"+w.lap:"IDLE"}`;
+    for(let i=1;i<26;i++)if(d.starMask&1<<i-1)r+=`<tr><td>0x${i.toString(16).padStart(4,0)}<td>D${i+1>>1}P${2-i%2}<td>${+d.starsArr[i-1]}`;
+    st.innerHTML=r||"<tr><td colspan=3>No stars yet";
+    sg.textContent=d.guestbookEntries.map(x=>`[#${x.lapSigned}] ${x.name}: ${x.msg}`).join("\n");
+  });
+  E.addEventListener("batch",e=>{
+    let p=P(e.data).at(-1);
+    if(!p||dot.hidden)return;
+    // Iowa appears at both ends of the route.
+    let x=p.f||0,y=p.to??1;
+    if(!x&&y==3)x=4;
+    if(!y&&x==3)y=4;
+    dot.style.left=x*25+"%";
+    if(!matchMedia("(prefers-reduced-motion)").matches)
+      dot.animate({left:[dot.style.left,y*25+"%"]},{duration:t/4,fill:"forwards"});
+  });
+})();
+gf.onsubmit=async e=>{
+  e.preventDefault();gb.disabled=1;
+  let r=await fetch("/guestbook",{method:"POST",body:JSON.stringify({name:gn.value,msg:gm.value})}).catch(()=>{});
+  gs.textContent=r?.ok?"Signed in "+r.headers.get("X-WWRAM-Wait-Ms")+" ms":r?.status==400?"Use ASCII text":"Try again in 10s";
+  if(r?.ok)gm.value="";
+  gb.disabled=0
+};
 </script>
